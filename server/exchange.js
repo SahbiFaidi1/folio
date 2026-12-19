@@ -1,0 +1,336 @@
+// Export and import.
+// Export: one zip with everything a person may read (the shared workspace plus their own private section, never
+// anyone else's), in two forms: data/ (Folio's own format, also usable as a seed folder, for a lossless move) and
+// readable/ (Markdown pages and CSV tables for any other tool). Uploaded files the person may open are included.
+// Import: a Folio export, or any zip of Markdown and CSV files (Notion's "Markdown & CSV" export included).
+// Imported items get new ids, land under one new "Imported" page, and are never made more visible than they were:
+// anything private in the archive stays private to the person importing.
+import {randomBytes} from 'node:crypto';
+import {existsSync, readFileSync} from 'node:fs';
+import path from 'node:path';
+import {readZip, writeZip} from './zip.js';
+
+const COLS = ['pages', 'dbs', 'rows', 'comments', 'library'];
+const parse = (v, dflt) => {if (typeof v !== 'string') return v ?? dflt; try {return JSON.parse(v)} catch {return dflt}};
+const newId = () => randomBytes(16).toString('hex');
+const FILE_REF = /files\/([A-Za-z0-9_-]{22})/g;
+const PALETTE = ['gray', 'blue', 'green', 'yellow', 'orange', 'red', 'purple', 'pink', 'brown'];
+const fail = msg => {throw Object.assign(new Error(msg), {status: 400})};
+
+/* ---------------- reading what a person may see ---------------- */
+function gather({store, seedDir, user}) {
+  const load = n => {const f = path.join(seedDir, 'data', n); try {return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []} catch {return []}};
+  const pages = new Map(), dbs = new Map(), rows = new Map(); const comments = [], library = [];
+  for (const p of load('pages.json')) pages.set(p.id, {...p, private: false});
+  for (const d of load('dbs.json')) {
+    dbs.set(d.id, {id: d.id, title: d.title || '', icon: d.icon || null, parent: d.parent || null, inline: !!d.inline, private: false, sources: (d.sources || []).map(s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []}))});
+    (d.sources || []).forEach((s, src) => (s.rows || []).forEach((r, i) => rows.set(r.id, {id: r.id, db: d.id, src, title: r.title || '', icon: r.icon || null, props: r.props || {}, order: i, private: false})));
+  }
+  const places = [['', false]].concat([[`data/users/${user.id}/lists/`, true]], user.role === 'owner' ? [['owner', true]] : []);
+  for (const [prefix, priv] of places) {
+    for (const {id, data: o} of store.list(prefix + 'pages')) {
+      if (o.moved) continue; if (o.deleted) {pages.delete(id); continue}
+      const {prev, by, ...rest} = o; pages.set(id, {...(pages.get(id) || {}), ...rest, id, private: priv});
+    }
+    for (const {id, data: o} of store.list(prefix + 'dbs')) {
+      if (o.moved) continue; if (o.deleted) {dbs.delete(id); continue}
+      const base = dbs.get(id) || {sources: []}; const src = parse(o.sources, null);
+      dbs.set(id, {id, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, parent: o.parent ?? base.parent ?? null, inline: o.inline ?? base.inline ?? false, private: priv,
+        sources: (Array.isArray(src) && src.length ? src : base.sources).map(s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []}))});
+    }
+    for (const {id, data: o} of store.list(prefix + 'rows')) {
+      if (o.moved) continue; if (o.deleted) {rows.delete(id); continue}
+      const base = rows.get(id) || {};
+      rows.set(id, {id, db: o.db ?? base.db, src: (o.src ?? base.src ?? 0) | 0, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, props: {...(base.props || {}), ...parse(o.props, {})}, order: o.order ?? base.order ?? 0, private: priv});
+    }
+    for (const {id, data: o} of store.list(prefix + 'comments')) if (!o.deleted && !o.moved) comments.push({id, page: o.page, root: o.root || null, quote: o.quote || '', text: o.text || '', name: o.name || '', at: o.at || null, resolved: !!o.resolved, private: priv});
+    for (const {id, data: o} of store.list(prefix + 'library')) if (!o.deleted && !o.moved) library.push({...o, id, private: priv});
+  }
+  for (const [id, r] of rows) if (!dbs.has(r.db)) rows.delete(id);
+  return {pages, dbs, rows, comments, library};
+}
+
+/* ---------------- readable copy: Markdown and CSV ---------------- */
+const safeName = s => (String(s || '').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Untitled').replace(/^\.+/, '_');
+function csvCell(v) {
+  let s = v == null ? '' : Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? (v.start ? v.start + (v.end ? ' → ' + v.end : '') : JSON.stringify(v)) : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;   // a spreadsheet must never run a cell as a formula
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+function readable(w, fileNames) {
+  const out = []; const where = new Map();   // id -> path without extension
+  const kids = new Map(); const add = (p, id) => {if (!kids.has(p)) kids.set(p, []); kids.get(p).push(id)};
+  const rowIds = new Set(w.rows.keys());
+  for (const [id, p] of w.pages) if (!rowIds.has(id)) add(w.pages.has(p.parent) || w.dbs.has(p.parent) ? p.parent : null, id);
+  for (const [id, d] of w.dbs) add(w.pages.has(d.parent) ? d.parent : null, id);
+  const used = new Set(); const uniq = p => {let q = p, n = 2; while (used.has(q.toLowerCase())) q = `${p} (${n++})`; used.add(q.toLowerCase()); return q};
+  const place = (parent, dir, seen = new Set()) => {
+    for (const id of kids.get(parent) || []) {
+      if (seen.has(id)) continue; seen.add(id);
+      const it = w.pages.get(id) || w.dbs.get(id); const p = uniq(`${dir}${safeName(it.title)}`); where.set(id, p);
+      place(id, p + '/', seen);
+      if (w.dbs.has(id)) for (const r of [...w.rows.values()].filter(r => r.db === id)) if (w.pages.get(r.id)?.content?.trim()) where.set(r.id, uniq(`${p}/${safeName(r.title)}`));
+    }
+  };
+  place(null, 'readable/');
+  const rel = (from, to) => {const a = from.split('/').slice(0, -1), b = to.split('/'); let i = 0; while (i < a.length && a[i] === b[i]) i++; return [...a.slice(i).map(() => '..'), ...b.slice(i)].map(encodeURIComponent).join('/')};
+  const idIn = u => (String(u).match(/([0-9a-f]{32}|[A-Za-z0-9_-]{8,80})$/) || [])[1];
+  const md = (text, me) => String(text || '')
+    .replace(/<empty-block\s*\/>/g, '')
+    .replace(/<(page|database|mention-page|mention-database)\s+url="([^"]*)"[^>]*?(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, u, t) => {
+      const id = idIn(u); const to = where.get(id); const label = (t || '').replace(/<[^>]+>/g, '').trim() || (w.pages.get(id) || w.dbs.get(id))?.title || 'Untitled';
+      return to ? `[${label}](${rel(me, to + (w.dbs.has(id) ? '.csv' : '.md'))})` : label;
+    })
+    .replace(/<mention-user[^>]*?(?:\/>|>([\s\S]*?)<\/mention-user>)/g, (_, t) => '@' + (t || 'someone'))
+    .replace(/<mention-date\s+([^>]*?)\/?>(?:<\/mention-date>)?/g, (_, a) => (a.match(/start="([^"]*)"/) || [])[1] || '')
+    .replace(/<(image|file|pdf|video|audio)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (m, k, a, t) => {
+      const u = (a.match(/(?:source|url)="([^"]*)"/) || [])[1] || ''; const f = u.match(/^files\/([A-Za-z0-9_-]{22})$/); const label = (t || '').replace(/<[^>]+>/g, '').trim() || k;
+      if (f && fileNames.has(f[1])) return `${k === 'image' ? '!' : ''}[${label}](${rel(me, 'files/' + fileNames.get(f[1]))})`;
+      return u.startsWith('https://') ? `[${label}](${u})` : label;
+    })
+    .replace(/<callout[^>]*icon="([^"]*)"[^>]*>/g, '> $1').replace(/<\/?(callout|columns|column|toggle|details|summary|synced_block)[^>]*>/g, '')
+    .replace(/<[a-z_-]+(\s[^>]*)?\/>/g, '').replace(/\s*\{color="[a-z_]+"\}\s*$/gm, '').replace(/^\t+/gm, m => '  '.repeat(m.length));
+  for (const [id, p] of w.pages) {const to = where.get(id); if (to) out.push({name: to + '.md', data: `# ${p.title || 'Untitled'}\n\n${md(p.content, to + '.md')}\n`})}
+  for (const [id, d] of w.dbs) {
+    const to = where.get(id); if (!to) continue;
+    d.sources.forEach((s, src) => {
+      const cols = Object.entries(s.schema).filter(([, x]) => x.type !== 'title').map(([n]) => n);
+      const lines = [['Title', ...cols].map(csvCell).join(',')];
+      for (const r of [...w.rows.values()].filter(r => r.db === id && r.src === src).sort((a, b) => a.order - b.order)) lines.push([r.title, ...cols.map(c => r.props?.[c])].map(csvCell).join(','));
+      out.push({name: `${to}${d.sources.length > 1 ? ' - ' + safeName(s.name) : ''}.csv`, data: '\ufeff' + lines.join('\r\n') + '\r\n'});
+    });
+  }
+  return out;
+}
+
+/* ---------------- export ---------------- */
+export function exportZip({store, files, dataDir, seedDir, user, name = 'Folio', now = new Date()}) {
+  const w = gather({store, seedDir, user});
+  const text = JSON.stringify([...w.pages.values(), ...w.dbs.values(), ...w.rows.values(), ...w.library]);
+  const fileList = []; const fileNames = new Map();
+  for (const id of new Set([...text.matchAll(FILE_REF)].map(m => m[1]))) {
+    const f = files.get(id); if (!files.mayRead(user, f)) continue;
+    const disk = path.join(dataDir, 'files', id); if (!existsSync(disk)) continue;
+    const fname = `${id}-${safeName(f.name)}`; fileNames.set(id, fname);
+    fileList.push({entry: {name: 'files/' + fname, data: readFileSync(disk)}, meta: {id, name: f.name, type: f.type, private: !!f.private, path: 'files/' + fname}});
+  }
+  const dbsOut = [...w.dbs.values()].map(d => ({...d, sources: d.sources.map((s, src) => ({...s, rows: [...w.rows.values()].filter(r => r.db === d.id && r.src === src).sort((a, b) => a.order - b.order).map(({id, title, icon, props, private: p}) => ({id, title, icon, props, private: p}))}))}));
+  const manifest = {format: 'folio-export', version: 1, workspace: name, exportedAt: now.toISOString(), exportedBy: user.name,
+    counts: {pages: w.pages.size, databases: w.dbs.size, rows: w.rows.size, comments: w.comments.length, files: fileList.length}, files: fileList.map(f => f.meta),
+    notes: 'data/ is lossless and can be imported into Folio or used as a seed folder. readable/ is a copy for other tools. Version history is not included.'};
+  const entries = [
+    {name: 'folio-export.json', data: JSON.stringify(manifest, null, 1)},
+    {name: 'data/pages.json', data: JSON.stringify([...w.pages.values()])},
+    {name: 'data/dbs.json', data: JSON.stringify(dbsOut)},
+    {name: 'data/comments.json', data: JSON.stringify(w.comments)},
+    {name: 'data/library.json', data: JSON.stringify(w.library)},
+    {name: 'README.txt', data: `Folio export of "${name}", ${now.toISOString().slice(0, 10)}, made by ${user.name}.\r\n\r\nIt holds the shared workspace and ${user.name}'s own private pages. Other people's private pages are never included.\r\n\r\nreadable/  Markdown pages and CSV tables, for any other tool.\r\ndata/      Folio's own format. Import this zip into Folio (Settings > Export and import) to move without losing anything.\r\nfiles/     Uploaded files.\r\n\r\nNot included: version history. Comments are in data/comments.json but are not imported again.\r\n`},
+    ...readable(w, fileNames), ...fileList.map(f => f.entry),
+  ];
+  return {zip: writeZip(entries), counts: manifest.counts};
+}
+
+/* ---------------- import: shared machinery ---------------- */
+function makeWriter({store, files, user, publish, into, title, now}) {
+  const col = (c, priv) => priv ? `data/users/${user.id}/lists/${c}` : c;
+  const roots = {}; const counts = {pages: 0, databases: 0, rows: 0, files: 0, private: 0};
+  const put = (c, priv, id, data) => {const p = col(c, priv); store.put(p, id, data, user.id); publish(p, id, data)};
+  const page = (id, priv, {title: t, icon = null, cover = null, parent, parentType = 'page', content = '', extra = {}}) => {
+    put('pages', priv, id, {title: String(t || '').slice(0, 500), icon, cover, parent: parent || null, parentType: parent ? parentType : null, content: String(content || ''), deleted: false, prev: '[]', ...extra, updatedAt: Date.now(), by: user.id});
+    if (parentType !== 'database') {counts.pages++; if (priv) counts.private++}
+  };
+  const root = priv => roots[priv] || (roots[priv] = (() => {const id = newId(); page(id, priv, {title: `${title} (${now.toISOString().slice(0, 10)})${priv && into === 'shared' ? ' – private' : ''}`, icon: '📥', parent: null, content: priv && into === 'shared' ? 'These pages were private where they came from, so they stay private to you.' : ''}); counts.pages--; if (priv) counts.private--; return id})());
+  const db = (id, priv, {title: t, icon = null, parent, inline = false, sources}) => {put('dbs', priv, id, {title: String(t || '').slice(0, 500), icon, parent, inline, deleted: false, sources: JSON.stringify(sources), updatedAt: Date.now(), by: user.id}); counts.databases++; if (priv) counts.private++};
+  const row = (id, priv, {db: d, src = 0, title: t, icon = null, props, order}) => {put('rows', priv, id, {db: d, src, title: String(t || '').slice(0, 500), icon, props: JSON.stringify(props || {}), deleted: false, order, updatedAt: Date.now(), by: user.id}); counts.rows++};
+  const upload = (name, bytes, priv) => {const r = files.add(user, name, bytes, priv); counts.files++; return r.id};
+  return {page, db, row, root, upload, counts};
+}
+
+/* ---------------- import a Folio export ---------------- */
+function importFolio(entries, ctx) {
+  const get = n => {const e = entries.find(x => x.name === n || x.name.endsWith('/' + n)); return e ? parse(e.data.toString('utf8'), null) : null};
+  const manifest = get('folio-export.json'); const pages = get('data/pages.json') || [], dbs = get('data/dbs.json') || [];
+  if (!Array.isArray(pages) || !Array.isArray(dbs)) fail('The export is damaged: data/pages.json or data/dbs.json cannot be read.');
+  const W = ctx.writer; const into = ctx.into;
+  const ids = new Map(); const remember = id => {if (typeof id === 'string' && id && !ids.has(id)) ids.set(id, newId())};
+  pages.forEach(p => remember(p.id)); dbs.forEach(d => {remember(d.id); (d.sources || []).forEach(s => (s.rows || []).forEach(r => remember(r.id)))});
+  // Files: uploaded again with new ids. A file that was private stays private.
+  const fileMap = new Map(); const byPath = new Map(entries.map(e => [e.name.replace(/^[^/]+\/(?=files\/)/, ''), e]));
+  for (const f of manifest?.files || []) {
+    const e = byPath.get(f.path); if (!e || !/^[A-Za-z0-9_-]{22}$/.test(f.id || '')) continue;
+    try {fileMap.set(f.id, W.upload(f.name, e.data, into === 'private' || !!f.private))} catch (x) {ctx.skipped.push(`${f.name}: ${x.message}`)}
+  }
+  const longIds = [...ids.keys()].filter(id => id.length >= 8).sort((a, b) => b.length - a.length);
+  const idRe = longIds.length ? new RegExp(`(?<![A-Za-z0-9_-])(${longIds.map(s => s.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('|')})(?![A-Za-z0-9_-])`, 'g') : null;
+  const remap = s => {let t = String(s ?? ''); if (idRe) t = t.replace(idRe, m => ids.get(m)); return t.replace(FILE_REF, (m, f) => fileMap.has(f) ? 'files/' + fileMap.get(f) : m)};
+  const remapJ = v => JSON.parse(remap(JSON.stringify(v ?? null)));
+  const isPriv = it => into === 'private' || !!it.private;
+  const loc = new Map(); pages.forEach(p => loc.set(p.id, isPriv(p))); dbs.forEach(d => loc.set(d.id, isPriv(d)));
+  const rowOf = new Map(); for (const d of dbs) (d.sources || []).forEach(s => (s.rows || []).forEach(r => {rowOf.set(r.id, d); loc.set(r.id, loc.get(d.id) || isPriv(r))}));
+  // A parent is kept only if it came along and sits in the same place; otherwise the item goes under the import page.
+  const parentFor = (it, priv) => {const p = it.parent; return p && ids.has(p) && loc.get(p) === priv && p !== it.id ? ids.get(p) : W.root(priv)};
+  for (const d of dbs) {
+    const priv = loc.get(d.id); const parent = parentFor(d, priv); const kept = d.parent && ids.get(d.parent) === parent;
+    W.db(ids.get(d.id), priv, {title: d.title, icon: d.icon, parent, inline: kept && !!d.inline, sources: (d.sources || []).map(s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []}))});
+    (d.sources || []).forEach((s, src) => (s.rows || []).forEach((r, i) => W.row(ids.get(r.id), loc.get(r.id), {db: ids.get(d.id), src, title: r.title, icon: r.icon, props: remapJ(r.props || {}), order: i})));
+  }
+  for (const p of pages) {
+    const priv = loc.get(p.id); const isRow = rowOf.has(p.id);
+    const parent = isRow ? ids.get(rowOf.get(p.id).id) : parentFor(p, priv);
+    const extra = {}; for (const k of ['space', 'order', 'full', 'font', 'small']) if (p[k] != null) extra[k] = k === 'font' ? remap(p[k]) : p[k];
+    if (extra.space && parent !== (p.parent && ids.get(p.parent))) delete extra.space;
+    W.page(ids.get(p.id), priv, {title: p.title, icon: p.icon, cover: p.cover ? remap(p.cover) : null, parent, parentType: isRow ? 'database' : (p.parentType === 'database' && parent !== W.root(priv) ? 'database' : 'page'), content: remap(p.content), extra});
+  }
+  return {source: 'Folio export' + (manifest?.workspace ? ` of "${String(manifest.workspace).slice(0, 60)}"` : '')};
+}
+
+/* ---------------- import Markdown and CSV (Notion's export and others) ---------------- */
+export function parseCsv(text) {
+  const s = String(text).replace(/^\ufeff/, ''); const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {if (c === '"') {if (s[i + 1] === '"') {cell += '"'; i++} else q = false} else cell += c}
+    else if (c === '"' && cell === '') q = true;
+    else if (c === ',') {row.push(cell); cell = ''}
+    else if (c === '\n' || c === '\r') {if (c === '\r' && s[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''}
+    else cell += c;
+  }
+  if (cell !== '' || row.length) {row.push(cell); rows.push(row)}
+  return rows.filter(r => r.some(x => x.trim() !== ''));
+}
+const NOTION_ID = /\s+[0-9a-f]{32}$/i;
+const baseOf = n => decodeURIComponent(n.split('/').pop()).replace(/\.(md|markdown|csv|txt)$/i, '');
+const nice = n => baseOf(n).replace(/_all$/, '').replace(NOTION_ID, '').trim() || 'Untitled';
+function isoDate(s) {
+  const t = String(s).trim(); if (!t) return null;
+  if (/^\d{4}-\d\d-\d\d(T[\d:.]+Z?)?$/.test(t)) return t.length > 10 ? t.slice(0, 16) : t;
+  if (!/\d{4}/.test(t) || !/[a-z]{3}|\d{1,2}\/\d{1,2}\//i.test(t)) return null;
+  const ms = Date.parse(t.replace(/\s*\(.*\)$/, '')); if (Number.isNaN(ms)) return null;
+  const d = new Date(ms); const pad = n => String(n).padStart(2, '0'); const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return /\d{1,2}:\d\d/.test(t) ? `${day}T${pad(d.getHours())}:${pad(d.getMinutes())}` : day;
+}
+export function inferSchema(header, body) {
+  const schema = {[header[0] || 'Name']: {type: 'title'}}; const kinds = [];
+  header.slice(1).forEach((h, i) => {
+    const vals = body.map(r => (r[i + 1] ?? '').trim()).filter(Boolean); let type = 'text', options;
+    const name = String(h || `Column ${i + 2}`).trim().slice(0, 100) || `Column ${i + 2}`;
+    if (!vals.length) type = 'text';
+    else if (vals.every(v => /^(yes|no|true|false)$/i.test(v))) type = 'checkbox';
+    else if (vals.every(v => /^-?\d+(\.\d+)?%?$/.test(v.replace(/[, ](?=\d{3}\b)/g, '')))) type = 'number';
+    else if (vals.every(v => v.split(/\s+→\s+/).every(isoDate))) type = 'date';
+    else if (vals.every(v => /^https?:\/\/\S+$/.test(v))) type = 'url';
+    else if (vals.every(v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))) type = 'email';
+    else {
+      const multi = vals.some(v => v.includes(', ')); const tokens = multi ? vals.flatMap(v => v.split(/,\s+/)) : vals; const distinct = [...new Set(tokens)];
+      if (distinct.length <= 30 && distinct.every(t => t.length <= 60) && (distinct.length <= Math.max(3, vals.length / 2) || multi)) {type = multi ? 'multi_select' : 'select'; options = distinct.map((n, k) => ({name: n, color: PALETTE[k % PALETTE.length]}))}
+    }
+    let key = name, n = 2; while (schema[key]) key = `${name} (${n++})`;
+    schema[key] = options ? {type, options} : {type}; kinds.push([key, type]);
+  });
+  const value = (type, v) => {
+    v = (v ?? '').trim(); if (!v) return type === 'multi_select' ? [] : type === 'checkbox' ? false : null;
+    if (type === 'checkbox') return /^(yes|true)$/i.test(v);
+    if (type === 'number') {const n = Number(v.replace(/[, ](?=\d{3}\b)/g, '').replace('%', '')); return Number.isFinite(n) ? n : null}
+    if (type === 'date') {const [a, b] = v.split(/\s+→\s+/).map(isoDate); return a ? (b ? {start: a, end: b} : {start: a}) : null}
+    if (type === 'multi_select') return v.split(/,\s+/);
+    return v.slice(0, 5000);
+  };
+  return {schema, toProps: r => Object.fromEntries(kinds.map(([k, t], i) => [k, value(t, r[i + 1])]))};
+}
+function importMarkdown(entries, ctx) {
+  const W = ctx.writer, priv = ctx.into === 'private';
+  let list = entries.filter(e => !/(^|\/)\./.test(e.name));
+  // One wrapping folder with nothing else at the top is dropped.
+  const tops = new Set(list.map(e => e.name.split('/')[0]));
+  if (tops.size === 1 && list.every(e => e.name.includes('/'))) {const t = [...tops][0] + '/'; list = list.map(e => ({...e, name: e.name.slice(t.length)}))}
+  // Notion writes a database twice ("X.csv" and "X_all.csv"): keep the complete one.
+  const names = new Set(list.map(e => e.name));
+  list = list.filter(e => !(/\.csv$/i.test(e.name) && names.has(e.name.replace(/\.csv$/i, '_all.csv'))));
+  const docs = list.filter(e => /\.(md|markdown|txt)$/i.test(e.name)), tables = list.filter(e => /\.csv$/i.test(e.name));
+  if (!docs.length && !tables.length) fail('No Markdown (.md) or CSV files were found in the archive.');
+  const byName = new Map(list.map(e => [e.name, e]));
+  const node = new Map();   // archive path -> {id, kind}
+  const folderOwner = new Map();   // folder path -> id of the page or database it belongs to
+  for (const e of [...docs, ...tables]) {
+    const id = newId(); node.set(e.name, {id, kind: /\.csv$/i.test(e.name) ? 'db' : 'page'});
+    folderOwner.set(e.name.replace(/(_all)?\.(md|markdown|txt|csv)$/i, ''), id);
+  }
+  const folderPage = new Map();   // folders without their own page get one
+  const parentOf = name => {
+    const dir = name.split('/').slice(0, -1).join('/'); if (!dir) return null;
+    if (folderOwner.has(dir)) return folderOwner.get(dir);
+    if (!folderPage.has(dir)) {const id = newId(); folderPage.set(dir, id); folderOwner.set(dir, id)}
+    return folderOwner.get(dir);
+  };
+  const parents = new Map([...node.keys()].map(n => [n, parentOf(n)]));
+  const dbIds = new Set([...node.values()].filter(n => n.kind === 'db').map(n => n.id));
+  // Rows: Markdown files inside a database's folder are the pages of its rows, matched by title.
+  const rowPages = new Map();   // md path -> {dbPath}
+  const dbRows = new Map();     // db id -> Map(title -> [row ids])
+  const uploaded = new Map();
+  const fileFor = (from, target, asImage) => {
+    let t; try {t = decodeURIComponent(target.split(/[?#]/)[0])} catch {return null}
+    if (/^[a-z]+:/i.test(t)) return null;
+    const p = path.posix.normalize(path.posix.join(path.posix.dirname(from), t)); return p.startsWith('..') ? null : p;
+  };
+  const linkTo = (from, target) => {const p = fileFor(from, target); if (!p) return null; const n = node.get(p) || node.get(p.replace(/\.csv$/i, '_all.csv')); return n || null};
+  const convert = (from, text, filePriv) => String(text).replace(/\r\n?/g, '\n')
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, alt, target) => {
+      const p = fileFor(from, target); const e = p && byName.get(p); if (!e) return /^https:\/\//.test(target) ? m : alt;
+      if (!uploaded.has(p)) {try {uploaded.set(p, W.upload(p.split('/').pop(), e.data, filePriv))} catch (x) {ctx.skipped.push(`${p}: ${x.message}`); return alt}}
+      return `\n<image source="files/${uploaded.get(p)}">${alt.replace(/[<>"]/g, '')}</image>\n`;
+    })
+    .replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (m, label, target) => {
+      const n = linkTo(from, target); if (n) return `<mention-${n.kind === 'db' ? 'database' : 'page'} url="https://folio.local/${n.id}">${label.replace(/[<>"]/g, '')}</mention-${n.kind === 'db' ? 'database' : 'page'}>`;
+      const p = fileFor(from, target); const e = p && byName.get(p);
+      if (e && !node.has(p)) {
+        if (!uploaded.has(p)) {try {uploaded.set(p, W.upload(p.split('/').pop(), e.data, filePriv))} catch (x) {ctx.skipped.push(`${p}: ${x.message}`); return label}}
+        return `<file source="files/${uploaded.get(p)}">${label.replace(/[<>"]/g, '')}</file>`;
+      }
+      return m;
+    });
+  // Databases first, so row pages can attach to them.
+  for (const e of tables) {
+    const n = node.get(e.name); const grid = parseCsv(e.data.toString('utf8')).slice(0, 50001);
+    if (!grid.length) {W.db(n.id, priv, {title: nice(e.name), parent: parents.get(e.name) || W.root(priv), sources: [{name: 'Main', schema: {Name: {type: 'title'}}, views: [{name: 'Table', type: 'table'}]}]}); continue}
+    const [header, ...body] = grid; const {schema, toProps} = inferSchema(header, body);
+    const types = Object.entries(schema); const views = [{name: 'Table', type: 'table'}];
+    const g = types.find(([, s]) => s.type === 'select'); if (g) views.push({name: 'Board', type: 'board', groupBy: g[0]});
+    if (types.some(([, s]) => s.type === 'date')) views.push({name: 'Calendar', type: 'calendar'});
+    W.db(n.id, priv, {title: nice(e.name), parent: parents.get(e.name) || W.root(priv), sources: [{name: 'Main', schema, views}]});
+    const titles = new Map();
+    body.forEach((r, i) => {const id = newId(); const t = (r[0] || '').trim(); W.row(id, priv, {db: n.id, title: t, props: toProps(r), order: i}); if (!titles.has(t)) titles.set(t, []); titles.get(t).push(id)});
+    dbRows.set(n.id, titles);
+  }
+  for (const e of docs) {
+    const parent = parents.get(e.name); const n = node.get(e.name);
+    let text = e.data.toString('utf8').replace(/^\ufeff/, ''); let title = nice(e.name);
+    const h = text.match(/^\s*#\s+(.+)\n?/); if (h) {title = h[1].trim(); text = text.slice(h[0].length)}
+    if (parent && dbIds.has(parent)) {
+      const ids = dbRows.get(parent)?.get(title) || dbRows.get(parent)?.get(nice(e.name));
+      if (ids?.length) {
+        const rowId = ids.shift();
+        text = text.replace(/^\s*(?:[^\n:]{1,60}:[^\n]*\n)+/, '');   // the property lines Notion repeats above a row's text
+        W.page(rowId, priv, {title, parent, parentType: 'database', content: convert(e.name, text, priv).trim()});
+        continue;
+      }
+      // A page inside a database folder that matches no row becomes a new row of its own.
+      W.row(n.id, priv, {db: parent, title, props: {}, order: 1e6});
+      W.page(n.id, priv, {title, parent, parentType: 'database', content: convert(e.name, text, priv).trim()});
+      continue;
+    }
+    W.page(n.id, priv, {title, parent: parent || W.root(priv), content: convert(e.name, text, priv).trim()});
+  }
+  for (const [dir, id] of folderPage) W.page(id, priv, {title: nice(dir), parent: parentOf(dir) || W.root(priv), content: ''});
+  return {source: 'Markdown and CSV'};
+}
+
+export function importZip({store, files, user, publish, bytes, into, now = new Date(), limits}) {
+  if (into !== 'shared' && into !== 'private') fail('Choose where the import goes: shared or private.');
+  const entries = readZip(bytes, limits);
+  const isFolio = entries.some(e => /(^|\/)folio-export\.json$/.test(e.name)) && entries.some(e => /(^|\/)data\/pages\.json$/.test(e.name));
+  const writer = makeWriter({store, files, user, publish, into, title: isFolio ? 'Imported from Folio' : 'Imported', now});
+  const ctx = {writer, into, skipped: []};
+  const r = isFolio ? importFolio(entries, ctx) : importMarkdown(entries, ctx);
+  return {...r, root: writer.root(into === 'private'), counts: writer.counts, skipped: ctx.skipped.slice(0, 50)};
+}

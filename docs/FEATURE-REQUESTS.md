@@ -22,7 +22,7 @@ Ranked by how many ordinary users the problem reaches and how well it is support
 | 4 | **Better search** | One blog asks for inline block search; otherwise models only | Agree, from memory | Browser-side search; server-side search is roadmap 9 |
 | 5 | **Mobile quality and quick capture** | Reviews call mobile slower; one 2024 blog reports unreliable iPad input | Agree | Web and Mac app only; mobile is roadmap 15 |
 | 6 | **Dates, reminders and recurring tasks** | A 2024 blog lists clunky dates (time, reminders, snoozing). Recurrence itself is models only | Agree, from memory | No recurrence or reminders |
-| 7 | **Backup, export and restore** | One vendor guide says offline copies are not backups | Agree, from memory | Encrypted nightly backups and restore built. Export to Markdown, CSV, PDF is roadmap 2 |
+| 7 | **Backup, export and restore** | One vendor guide says offline copies are not backups | Agree, from memory | Encrypted nightly backups and restore built. Export (Markdown, CSV, lossless) and import built; PDF export is roadmap 2 |
 | 8 | **Privacy and end-to-end encryption** | Agent prompt-injection research (one article) | Agree, from memory | Self-hosted, disk and backup encryption. Not end-to-end |
 | 9 | **Two-way calendar sync** | Reviews mention difficulty connecting external systems | Agree, from memory | Calendar links in both directions; no write-back to Google (see docs/INTEGRATIONS.md) |
 | 10 | **Databases that compute and automate** | Formulas cannot reference whole databases, weak triggers, rollups cannot trigger automations, duplicate detection, auto-linking relations | Agree on the need; both dispute some specifics (below) | No formulas or rollups (roadmap 6); no automations (roadmap 11) |
@@ -52,12 +52,12 @@ From Notion's release notes, newest first: custom blocks (beta, Dec 2026), a mee
 The two models were asked which requests best differentiate a self-hosted workspace. Both gave the same five, and I agree with them:
 
 1. **Local-first operation** with full offline read and write, built into the architecture from the start. Hardest, and hardest for a cloud product to copy.
-2. **Data ownership:** self-hosted, open storage, encrypted backups, lossless export and import. Folio already has the backups; export and import are next.
+2. **Data ownership:** self-hosted, open storage, encrypted backups, lossless export and import. Folio has the backups, export and import.
 3. **Fast large databases** with published benchmarks, plus formulas, rollups and unique constraints.
 4. **Permissions that go below the page:** view, row, column.
 5. **An open API and automations** with limits you set yourself. Folio has tokens and a basic API; automations are missing.
 
-Suggested order given what exists: export and import (roadmap 2), then computed properties (6), then per-page permissions (4), then server-side search (9). Offline (13) is the largest piece and should be designed before more of the sync-related code is written.
+Suggested order given what exists (export and import are now built): computed properties (6), then per-page permissions (4), then server-side search (9). Offline (13) is the largest piece and should be designed before more of the sync-related code is written.
 
 ## Sources read
 

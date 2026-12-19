@@ -18,7 +18,7 @@ Each step is sized to be one pull request with its own tests.
 | # | Step | Why this order |
 |---|---|---|
 | 1 | **Off-server backups and monitoring** (the container, HTTPS and nightly local backups are done: [DEPLOY.md](DEPLOY.md)) | A lost server must not mean a lost workspace |
-| 2 | **Importer** (official export zip → `seed/`), **export** (Markdown/CSV/PDF) | Lets a team move in and, just as important, out |
+| 2 | **PDF and print export**, import of Notion's HTML export (export to Markdown/CSV/Folio format and import of Folio and Markdown/CSV zips are done: [DATA.md](DATA.md#export-and-import)) | Lets a team move in and, just as important, out |
 | 3 | **Deeper integrations**: write-back to Google Calendar, a Slack app with buttons, repeating calendar events (uploads and first integrations are done) | Needs an app registered with each service |
 | 4 | **Per-page permissions and guests** (share a page with named people; link sharing) | Extends the one access function; needs careful tests |
 | 5 | **Real-time co-editing** (per-block operations, presence, cursors) | Today two people in the same block overwrite each other |

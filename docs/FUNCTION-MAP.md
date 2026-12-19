@@ -109,6 +109,17 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Real Slack, GitHub, Google Calendar, Zapier | | Not run |
 | Write-back to Google Calendar, Slack app with buttons, repeating events | | Missing |
 
+## 6c. Export and import
+
+| Function | Code | Status |
+|---|---|---|
+| Zip reading and writing, refusing unsafe names, bombs, encryption, damage | `server/zip.js` | Unit |
+| Export: shared + own private only, Markdown, CSV, files, lossless data | `server/exchange.js` `exportZip`, `GET /api/export` | Unit (privacy checked for member and owner); Pass (downloaded from Settings) |
+| Import a Folio export with new ids, rewritten links and files | `importZip` → `importFolio` | Unit (round trip into a fresh workspace); Pass (imported from Settings, page tree and database opened) |
+| Import Markdown and CSV, Notion's layout | `importMarkdown`, `inferSchema`, `parseCsv` | Unit with a built archive in Notion's layout; a real Notion export Not run |
+| Settings → Export and import | `web/settings.js` | Pass |
+| PDF export, Notion HTML import | | Missing |
+
 ## 7. AI
 
 | Function | Code | Status |

@@ -35,6 +35,10 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - GitHub issues and pull requests as a database
 - API tokens for scripts
 
+**Export and import** ([details](docs/DATA.md#export-and-import))
+- One-click export of everything you can read: Markdown pages, CSV tables, uploaded files, plus a lossless copy for moving to another Folio
+- Import a Folio export or a Markdown and CSV zip (Notion's "Markdown & CSV" export works); private pages stay private
+
 **AI**
 - Ask questions about a page or the whole workspace
 - Have a page rewritten and review the change before applying it
@@ -74,6 +78,7 @@ All settings are environment variables. The common ones:
 | `PORT`, `HOST` | Where the server listens | `4010`, `127.0.0.1` |
 | `FOLIO_URL` | Public address, used in links sent to other services | unset |
 | `FOLIO_MAX_UPLOAD_MB` | Largest upload | `25` |
+| `FOLIO_MAX_IMPORT_MB` | Largest zip accepted by import | `200` |
 | `FOLIO_NAME` | Workspace name in the sidebar | `Folio` |
 | `FOLIO_DATA` | Folder for the database file | `./data` |
 | `FOLIO_SECURE`, `FOLIO_TRUST_PROXY` | Set both to `1` behind HTTPS | off |
@@ -105,6 +110,7 @@ A new engine is one file with one function. The contract, a template and the thr
 - A person's Private section is visible to that person only. The server enforces this; the owner cannot read it either.
 - Viewers can read and comment, not edit.
 - Nothing is served without sign-in.
+- An export holds the shared workspace and the exporter's own Private section, never anyone else's.
 
 The rules live in one function, `access` in [server/store.js](server/store.js), and are covered by the tests.
 

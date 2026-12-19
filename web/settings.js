@@ -16,7 +16,7 @@ async function draw() {
   $('#ai').innerHTML = ai.provider ? `<b>On.</b> ${esc(ai.label)} (${esc(ai.model || '')}). ${ai.credential ? `The key is held by ${esc(ai.credential)}; this page never receives it.` : 'No key is stored.'}`
     : desk ? '<b>Off.</b> Add a Claude API key below, or install and sign in to Claude Code on this Mac. Other providers are set with environment variables.' : '<b>Off.</b> The person running the server turns it on by choosing a provider: Claude, any OpenAI-compatible service, a local model, or their own engine.';
   $('#keyBox').hidden = !window.folioDesktop;
-  $('#outH').hidden = $('#out').hidden = desk; $('#people').hidden = desk;
+  $('#outH').hidden = $('#out').hidden = desk; $('#impBox').hidden = me.role === 'viewer'; $('#people').hidden = desk;
   if (desk) return drawInteg(true);
   const {users} = await call('GET', '/api/users'); const own = me.role === 'owner';
   $('#users').innerHTML = users.map(u => `<div class="row"><span class="grow">${esc(u.name)}${u.email ? ` <span class="mut">${esc(u.email)}</span>` : ''}</span>${own && u.role !== 'owner' ? `<select data-role="${esc(u.id)}" aria-label="Role of ${esc(u.name)}"><option value="member"${u.role === 'member' ? ' selected' : ''}>Member</option><option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>Viewer</option></select><button class="danger" data-rm="${esc(u.id)}" data-n="${esc(u.name)}">Remove</button>` : `<span class="mut">${esc(u.role)}</span>`}</div>`).join('');
@@ -24,6 +24,28 @@ async function draw() {
   drawInteg(own);
   if (own) {const {invites} = await call('GET', '/api/admin/invites'); $('#invites').innerHTML = invites.map(i => `<div class="row"><code class="grow">${esc(i.code)}</code><span class="mut">${esc(i.role)}</span><button data-drop="${esc(i.code)}">Cancel</button></div>`).join('')}
 }
+$('#exp').onclick = async () => {
+  try {
+    $('#exp').disabled = true; $('#impOut').textContent = 'Preparing the export…';
+    const r = await fetch('/api/export', {headers: {'X-Folio': '1'}}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Export failed');
+    const name = (r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || 'folio-export.zip';
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
+    $('#impOut').textContent = `Downloaded ${name}.`;
+  } catch (e) {$('#impOut').textContent = ''; fail(e)} finally {$('#exp').disabled = false}
+};
+$('#imp').onclick = async () => {
+  const f = $('#impFile').files[0]; if (!f) return fail(new Error('Choose a zip file first.'));
+  const into = $('#into').value;
+  if (into === 'shared' && !confirm(`Add the contents of ${f.name} to the shared workspace? Everyone will see them, except pages that were private in the archive.`)) return;
+  try {
+    $('#imp').disabled = true; $('#err').textContent = ''; $('#impOut').textContent = 'Importing…';
+    const r = await fetch('/api/import?into=' + into, {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/zip'}, body: f});
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'Import failed');
+    const c = j.counts || {}; const n = (k, w) => `${c[k] || 0} ${w}${c[k] === 1 ? '' : 's'}`;
+    $('#impOut').innerHTML = `<b>Imported</b> from ${esc(j.source)}: ${n('pages', 'page')}, ${n('databases', 'database')}, ${n('rows', 'row')}, ${n('files', 'file')}${c.private ? `, ${c.private} kept private to you` : ''}. <a href="/#p-${esc(j.root)}">Open it</a>.${j.skipped?.length ? `<br>Skipped: ${j.skipped.map(esc).join('; ')}` : ''}`;
+    $('#impFile').value = '';
+  } catch (e) {$('#impOut').textContent = ''; fail(e)} finally {$('#imp').disabled = false}
+};
 $('#saveName').onclick = () => call('POST', '/api/profile', {name: $('#name').value}).then(draw, fail);
 $('#invite').onclick = () => call('POST', '/api/admin/invites', {role: $('#role').value}).then(draw, fail);
 $('#out').onclick = () => call('POST', '/api/logout', {}).then(() => {location.href = '/login.html'}, fail);

@@ -51,6 +51,15 @@
     <div id="isecret" hidden style="border:1px solid var(--line2,#8884);border-radius:6px;padding:10px;margin:8px 0;overflow-wrap:anywhere"></div>
   </div>
 
+  <h2>Export and import</h2>
+  <p class="mut">The export is one zip with the shared workspace and your own private pages: Markdown and CSV copies for any other tool, plus Folio's own format for a move without losses. Other people's private pages are never in it. Version history is not included.</p>
+  <div class="bar"><button id="exp" class="pri">Download export</button></div>
+  <div id="impBox">
+    <p class="mut">Import a Folio export, or a zip of Markdown and CSV files, such as Notion's "Markdown &amp; CSV" export. Everything lands under one new page, with new links. Pages that were private in the archive stay private to you.</p>
+    <div class="bar"><select id="into" aria-label="Where the import goes"><option value="shared">Into the shared workspace</option><option value="private">Into my private pages</option></select><input type="file" id="impFile" accept=".zip,application/zip" aria-label="Zip file to import"><button id="imp">Import</button></div>
+  </div>
+  <p class="mut" id="impOut" role="status"></p>
+
   <h2 id="outH">Session</h2>
   <button id="out">Sign out</button>
   <div class="err" id="err" role="alert"></div>

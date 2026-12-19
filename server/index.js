@@ -10,6 +10,7 @@ import {makeAuth} from './auth.js';
 import {makeAI} from './ai/index.js';
 import {makeFiles} from './files.js';
 import {makeIntegrations} from './integrations/index.js';
+import {exportZip, importZip} from './exchange.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2'};
@@ -38,6 +39,7 @@ export function createApp(opts = {}) {
   const attempts = new Map();  // sign-in attempts per address
   const aiUse = new Map();     // AI requests per person
   const uploads = new Map();   // uploads per person
+  const moves = new Map();     // exports and imports per person
 
   const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => {const i = c.indexOf('='); return i < 0 ? ['', ''] : [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1).trim())]}));
   const ipOf = req => (trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '';
@@ -154,6 +156,22 @@ export function createApp(opts = {}) {
     if (p === '/api/files' && m === 'DELETE') {
       const f = files.get(url.searchParams.get('id')); if (!files.mayDelete(user, f)) throw new HttpError(404, 'Not found.');
       files.remove(f); return send(res, 200, {ok: true});
+    }
+    // Export: everything this person may read (never anyone else's private pages). Import: a zip, added as new pages.
+    if (p === '/api/export' && m === 'GET') {
+      if (limited(moves, user.id, 20, 6e5)) throw new HttpError(429, 'Too many exports. Wait a few minutes.');
+      const {zip} = exportZip({store, files, dataDir, seedDir, user, name: (process.env.FOLIO_NAME || 'Folio').slice(0, 40)});
+      res.writeHead(200, {'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': `attachment; filename="folio-export-${new Date().toISOString().slice(0, 10)}.zip"`});
+      return res.end(zip);
+    }
+    if (p === '/api/import' && m === 'POST') {
+      if (user.role === 'viewer') throw new HttpError(403, 'You only have view access.');
+      if (limited(moves, user.id, 20, 6e5)) throw new HttpError(429, 'Too many imports. Wait a few minutes.');
+      const max = Math.max(1, Number(process.env.FOLIO_MAX_IMPORT_MB) || 200) * 1048576;
+      if (Number(req.headers['content-length']) > max) throw new HttpError(413, `The archive is larger than ${max / 1048576} MB.`);
+      const bytes = await readRaw(req, max);
+      return send(res, 200, importZip({store, files, user, publish, bytes, into: url.searchParams.get('into'), limits: {maxTotal: max * 5, maxFile: Math.max(files.maxBytes, 50 * 1048576)}}));
     }
     // Connections to other services: the owner's to manage.
     if (p.startsWith('/api/integrations')) {
