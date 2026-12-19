@@ -1,0 +1,116 @@
+# Function map
+
+Every function of the app, where it lives in the code, and whether it was exercised in the last full test session (19 Dec 2026, Chromium, local server with a 2,362-page workspace, three test accounts: owner, member, viewer).
+
+Status: **Pass** = exercised in the browser or over the API and the stored result checked. **Unit** = covered by `npm test`. **Not run** = built, not exercised in this session. **Missing** = the reference product has it, this app does not yet.
+
+## 1. Shell and navigation
+
+| Function | Code (`web/app.js` unless noted) | Status |
+|---|---|---|
+| Sidebar: Favorites, Private, Teamspaces, Shared, Trash | `drawTree`, `treeItem` | Pass |
+| Expand / collapse a page or a teamspace | actions `tw`, `tsp` | Pass |
+| Home with recently visited, teamspace cards, latest edits | `homeView` | Pass |
+| Breadcrumbs, "Edited by … just now" | `crumbs`, `setEdited` | Pass |
+| Search dialog (button and Cmd/Ctrl+K), titles, body text, database rows | `openSearch`, `searchAll` | Pass |
+| Escape closes menus and dialogs | key handler | Pass |
+| Favorite a page | `#bFav` | Pass |
+| Dark and light theme (follows the system) | CSS in `web/index.html` | Pass |
+| Phone layout with slide-in sidebar | CSS, `#menu` | Pass |
+| Drag pages in the sidebar to reorder | | Missing |
+
+## 2. Pages
+
+| Function | Code | Status |
+|---|---|---|
+| New page in a teamspace, new private page, sub-page | `newPage`; actions `newteam`, `newpriv`, `addsub` | Pass |
+| Title, icon picker, cover image | `pageView`, `iconPick` | Pass |
+| Page menu: copy link, copy as Markdown, copy id, comments, edit as Markdown, full width, duplicate | `#bMore` handler, `dupPage`, `startEdit` | Pass (menu closed itself instantly; fixed in this session) |
+| Move to another page | `moveItem`, `pickPage` | Pass |
+| Delete to Trash, restore from Trash | `delItem`, `restore`, `trashView` | Pass |
+| Version history and restore a version | `history` | Pass |
+| Change or upload a cover, permanent delete from Trash | | Missing |
+
+## 3. Editor
+
+| Function | Code | Status |
+|---|---|---|
+| Typing, Enter splits, Backspace merges, Tab indents | `onKey`, `onInput`, `splitAtCaret` | Pass |
+| Typing shortcuts: `#`, `##`, `###`, `-`, `1.`, `[]`, `>`, `---`, ``` ` ` ` ``` | `SHORT`, `onInput` | Pass |
+| Block menu on `/`: text, headings 1–3, bulleted, numbered, to-do, quote, callout, code, divider, toggle, page, link to page, inline database, mention, date | `slashCheck`, `slashItems`, `slashRun` | Pass (text, callout, code, divider by hand; the rest share one code path) |
+| `+` handle adds a block; `⋮⋮` handle: delete, duplicate, comment, edit source, move up/down, turn into | `blockMenu`, `moveBlock`, `editSource` | Pass (menu opens with all 17 entries; delete and turn-into not clicked) |
+| To-do check box | editor action `check` | Pass |
+| Inline bold, italic, code, link (Cmd+B/I/E/K) and selection toolbar | `fmtCode`, `fmtLink`, `#ftb` | Not run |
+| `@` mention a person, a page or a date | `mentionCheck`, `mentionItems`, `insertChip` | Not run |
+| Paste plain text and multi-line Markdown | `onPaste`, `parseBlocks` | Not run |
+| Callout icon picker | `iconPickFn` | Not run |
+| Columns, tables, toggles, images, equations, embeds render | `renderContent`, `toHtml`, `texHtml` | Pass (render); creating columns and tables from the menu is Missing |
+| Autosave with "Saved" indicator | `changed`, `flushSave`, `savePage` | Pass |
+| Drag a block to another position, multi-block selection, undo across blocks, image and file upload | | Missing |
+
+## 4. Databases
+
+| Function | Code | Status |
+|---|---|---|
+| New full-page database, inline database | `newDb`, slash `db` | Pass (full page) / Not run (inline) |
+| Views: table, board, list, gallery, calendar, timeline | `tableHtml`, `boardHtml`, `listHtml`, gallery, `calHtml`, `tlHtml` | Pass, all six |
+| Add a view (name, layout, group by) | `addView` | Pass (timeline was not offered; added in this session) |
+| Add a row, open a row as a page, row menu: open, duplicate, comment, delete | `newRow`, `rowMenu` | Pass |
+| Edit cells: title, text, number, select, multi-select, status, date range, person | `editProp` | Pass |
+| Checkbox, URL, email, phone, relation cells | `editProp` | Not run |
+| Add a property (12 types) | `addProp` | Pass |
+| Column menu: sort ascending / descending, filter by this property | `colMenu` | Pass |
+| Filter, search rows | `filterPop`, toolbar search | Pass |
+| Board: drag a card to another column | drag handlers | Not run |
+| Calendar: previous / next month, today | action `mon` | Not run |
+| Formulas, rollups, grouped tables, saved multi-rule filters, hide / reorder / resize columns, rename or delete a view or property | | Missing |
+
+## 5. Comments
+
+| Function | Code | Status |
+|---|---|---|
+| Page comment, reply, resolve, show resolved, delete, open-count badge | `openComments`, `addComment`, `cpClick`, `updCmBtn` | Pass |
+| Viewer can comment but not edit | `access` in `server/store.js` | Pass |
+| Comment on selected text or on a block, `@` mention in a comment | `cpInput`, `cmMention` | Not run |
+
+## 6. Accounts, privacy, live updates
+
+| Function | Code | Status |
+|---|---|---|
+| First account becomes owner; others need a single-use invite | `server/auth.js` | Pass + Unit |
+| Roles: owner, member (edit), viewer (read and comment); change role; remove a person; owner cannot be removed | `/api/admin/*` | Pass + Unit |
+| Shared pages visible to every member | `access` | Pass + Unit |
+| Private pages readable and writable only by their author, not even by the owner | `access` | Pass + Unit |
+| Members do not see other people's email addresses | `/api/users` | Pass + Unit |
+| No page, data or image served without sign-in; writes need the app header and same origin | `server/index.js` | Pass + Unit |
+| Live updates: another person's new page and comment appear without reload | `/api/events`, `web/platform.js` | Pass |
+| Settings: rename yourself, people list, invite codes, sign out | `web/settings.js` | Pass (page loads, roles and removal over the API) |
+| Per-page sharing with selected people, guests, public links, page locks | | Missing |
+| Two people typing in the same block at once | last save wins | Missing (no merge) |
+
+## 7. AI
+
+| Function | Code | Status |
+|---|---|---|
+| Ask panel, page and workspace questions, rewrite with preview and Apply | `ask`, `web/platform.js`, `server/ai.js` | Pass with AI off (clear message). Not run with a live key or sign-in |
+| Workspace search and page reading tools for the model | `search_workspace`, `read_page` | Not run |
+| Request limit, key never sent to the browser | `server/ai.js`, `server/index.js` | Unit (off path) |
+
+## 8. Mac app
+
+| Function | Code | Status |
+|---|---|---|
+| Local database, no account needed, key kept in the system keychain | `desktop/main.js` | Pass in the previous session; not re-run after the rename |
+| Connect the Mac app to a hosted server | `FOLIO_SERVER` | Not run |
+
+## Design
+
+The style sheet is byte-for-byte the one approved for the first build, and the page markup comes from the same functions. Checked visually in dark, light and phone width on a content page with cover, icon, columns and links.
+
+## Defects found in this session
+
+1. Page "…" menu closed in the same click that opened it. Fixed (`#bMore` handler).
+2. Timeline could be shown but not chosen when adding a view. Fixed (`addView`).
+3. Cover and attached images were missing from the local content folder used for testing. Copied; not a code defect.
+
+Typing `/code` in a single burst (as an automation tool does) does not open the block menu, because the menu opens on the `/` keystroke. Normal typing is not affected.
