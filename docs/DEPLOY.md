@@ -1,5 +1,7 @@
 # Putting Folio online
 
+No server to rent? [Host it on a Mac in the office](HOST-ON-A-MAC.md) instead.
+
 One small server runs everything: Folio in a container, HTTPS in front of it, and a backup every night. Folio keeps the whole workspace in one database file plus a folder of uploads, so it needs a disk that survives restarts and exactly one running copy. Do not run two copies against the same data.
 
 ## What you need

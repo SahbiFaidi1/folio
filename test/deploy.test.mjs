@@ -75,3 +75,55 @@ test('the container setup keeps personal data out of the image and the app off t
   assert.ok(!/4010:4010/.test(compose), 'the app has no public port of its own');
   assert.match(readFileSync(new URL('Dockerfile', root), 'utf8'), /\nUSER node\n/);
 });
+
+// ---- hosting on a Mac: encrypted backups and the installer (nothing here starts or installs anything) ----
+import {writeFileSync, statSync, mkdirSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {install, paths} from '../scripts/mac-host.mjs';
+
+test('an encrypted backup is unreadable without the key, refuses a wrong key or a changed file, and restores', async () => {
+  const d2 = path.join(dir, 'enc-data'), o2 = path.join(dir, 'enc-out'), key = path.join(dir, 'k1'), bad = path.join(dir, 'k2');
+  writeFileSync(key, 'a'.repeat(43) + '\n'); writeFileSync(bad, 'b'.repeat(43) + '\n');
+  const app = createApp({mode: 'web', dataDir: d2, seedDir: path.join(dir, 'none'), env: {FOLIO_AI: 'off'}});
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r)); const base = 'http://127.0.0.1:' + app.server.address().port;
+  const h = {'X-Folio': '1', 'Content-Type': 'application/json'};
+  const su = await fetch(base + '/api/signup', {method: 'POST', headers: h, body: JSON.stringify({email: 'e@example.test', name: 'Eve', password: 'pw-' + Math.random().toString(36).slice(2) + 'A1'})});
+  const cookie = su.headers.get('set-cookie').split(';')[0];
+  await fetch(base + '/api/docs', {method: 'PUT', headers: {...h, Cookie: cookie}, body: JSON.stringify({col: 'pages', id: 'sec', data: {title: 'Quarterly salary plan', content: 'TOPSECRETMARKER', deleted: false}})});
+  const b = backup({dataDir: d2, outDir: o2, keyFile: key, now: new Date('2026-12-10T03:15:00Z')});
+  app.server.closeAllConnections(); await new Promise(r => app.server.close(r));
+  assert.ok(b.encrypted && b.path.endsWith('.fbk'));
+  assert.deepEqual(readdirSync(o2), ['folio-2026-12-10T03-15-00Z.fbk'], 'only the encrypted file is in the backup folder');
+  assert.ok(!existsSync(path.join(d2, '.backup-tmp')), 'no readable working copy is left behind');
+  const bytes = readFileSync(b.path);
+  assert.ok(!bytes.includes('TOPSECRETMARKER') && !bytes.includes('salary') && !bytes.includes('SQLite format'), 'nothing readable in the file');
+  assert.equal(statSync(b.path).mode & 0o077, 0, 'the backup file is private to its owner');
+  const target = path.join(dir, 'enc-restored');
+  assert.throws(() => restore(b.path, {dataDir: target}), /encrypted/);
+  assert.throws(() => restore(b.path, {dataDir: target, keyFile: bad}), /Wrong backup key/);
+  const tampered = path.join(dir, 'tampered.fbk'); const t = Buffer.from(bytes); t[t.length >> 1] ^= 1; writeFileSync(tampered, t);
+  assert.throws(() => restore(tampered, {dataDir: target, keyFile: key}), /changed or damaged/);
+  assert.ok(!existsSync(path.join(target, 'folio.db')), 'a refused backup writes nothing');
+  restore(b.path, {dataDir: target, keyFile: key});
+  const {DatabaseSync} = await import('node:sqlite'); const db = new DatabaseSync(path.join(target, 'folio.db'), {readOnly: true});
+  const all = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name); db.close();
+  assert.ok(all.length > 0); assert.ok(readFileSync(path.join(target, 'folio.db')).includes('TOPSECRETMARKER'));
+  assert.ok(!existsSync(path.join(target, '.restore-tmp')));
+});
+
+test('the Mac installer keeps the server off the network and its files private', () => {
+  const home = path.join(dir, 'fakehome');
+  const r = install({home, node: '/usr/local/bin/node', name: 'Acme & Co', url: 'https://mac.example.ts.net', dryRun: true});
+  const p = paths(home); const sp = readFileSync(p.serverPlist, 'utf8'), bp = readFileSync(p.backupPlist, 'utf8');
+  assert.match(sp, /<key>HOST<\/key><string>127\.0\.0\.1<\/string>/, 'listens on this Mac only');
+  assert.match(sp, /<key>FOLIO_SECURE<\/key><string>1<\/string>/); assert.match(sp, /Acme &amp; Co/); assert.match(sp, /caffeinate/);
+  assert.ok(!/OPEN_SIGNUP/.test(sp)); assert.match(bp, /FOLIO_BACKUP_KEY_FILE/);
+  const key = readFileSync(p.key, 'utf8').trim(); assert.ok(key.length >= 43 && r.newKey);
+  assert.ok(!sp.includes(key) && !bp.includes(key), 'the key itself is in no settings file');
+  for (const f of [p.base, p.data, p.key, p.env]) assert.equal(statSync(f).mode & 0o077, 0, f + ' is private');
+  assert.equal(install({home, node: '/usr/local/bin/node', dryRun: true}).newKey, false, 'installing again keeps the same key');
+  assert.equal(readFileSync(p.key, 'utf8').trim(), key);
+  assert.throws(() => install({home, url: 'http://plain.example', dryRun: true}), /https/);
+  assert.throws(() => install({home, port: 80, dryRun: true}), /port/);
+  if (process.platform === 'darwin') for (const f of [p.serverPlist, p.backupPlist]) assert.equal(spawnSync('plutil', ['-lint', f]).status, 0, 'valid launchd file');
+});

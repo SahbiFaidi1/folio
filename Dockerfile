@@ -7,7 +7,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY server ./server
 COPY web ./web
 COPY sample-seed ./sample-seed
-COPY scripts/backup.mjs scripts/restore.mjs ./scripts/
+COPY scripts/backup.mjs scripts/restore.mjs scripts/vault.mjs ./scripts/
 # Runs as an ordinary user; the workspace lives in /data, which must be a volume.
 RUN mkdir -p /data /backups && chown -R node:node /data /backups
 USER node
