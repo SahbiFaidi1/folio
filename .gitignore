@@ -1,0 +1,14 @@
+node_modules/
+# Your own workspace content and images. Never committed: see docs/DATA.md
+seed/
+# Local databases, keys and build output
+/data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+dist/
+.DS_Store
+.claude/

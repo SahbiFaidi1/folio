@@ -1,0 +1,22 @@
+{
+  "name": "folio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A team workspace of pages and databases, for the web and the Mac, with Claude built in.",
+  "type": "module",
+  "main": "desktop/main.js",
+  "engines": {"node": ">=22.13"},
+  "scripts": {
+    "start": "node server/cli.js",
+    "test": "node --test",
+    "desktop": "electron .",
+    "package:mac": "node scripts/package-mac.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}

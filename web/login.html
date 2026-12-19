@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Folio</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<main class="narrow">
+  <h1 id="h">Sign in</h1>
+  <p class="sub" id="sub">to your team's workspace</p>
+  <form id="f" autocomplete="on">
+    <div id="nameRow" hidden><label for="name">Your name</label><input id="name" autocomplete="name"></div>
+    <label for="email">Email</label><input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required minlength="10">
+    <div id="inviteRow" hidden><label for="invite">Invite code</label><input id="invite" autocomplete="off"></div>
+    <button class="pri" id="go">Sign in</button>
+    <div class="err" id="err" role="alert"></div>
+  </form>
+  <p class="mut" id="swap"><button class="link" id="toggle" type="button">Have an invite code? Create your account</button></p>
+</main>
+<script src="login.js"></script>
+</body>
+</html>

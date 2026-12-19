@@ -1,0 +1,125 @@
+[
+ {
+  "id": "000000000000000000000000000000d1",
+  "title": "Tasks",
+  "icon": "✅",
+  "parent": "000000000000000000000000000000a1",
+  "inline": true,
+  "sources": [
+   {
+    "url": "collection://000000000000000000000000000000d1",
+    "name": "Tasks",
+    "schema": {
+     "Name": {
+      "type": "title"
+     },
+     "Status": {
+      "type": "status",
+      "options": [
+       {
+        "name": "To do",
+        "color": "gray"
+       },
+       {
+        "name": "In progress",
+        "color": "blue"
+       },
+       {
+        "name": "Done",
+        "color": "green"
+       }
+      ]
+     },
+     "Priority": {
+      "type": "select",
+      "options": [
+       {
+        "name": "High",
+        "color": "red"
+       },
+       {
+        "name": "Medium",
+        "color": "yellow"
+       },
+       {
+        "name": "Low",
+        "color": "gray"
+       }
+      ]
+     },
+     "Due": {
+      "type": "date"
+     }
+    },
+    "views": [
+     {
+      "name": "All tasks",
+      "type": "table",
+      "groupBy": null
+     },
+     {
+      "name": "Board",
+      "type": "board",
+      "groupBy": "Status"
+     },
+     {
+      "name": "Calendar",
+      "type": "calendar",
+      "groupBy": null
+     }
+    ],
+    "total": 4,
+    "rows": [
+     {
+      "id": "000000000000000000000000000000e0",
+      "title": "Write the onboarding checklist",
+      "icon": null,
+      "props": {
+       "Status": "In progress",
+       "Priority": "High",
+       "Due": {
+        "start": "2026-12-21"
+       }
+      }
+     },
+     {
+      "id": "000000000000000000000000000000e1",
+      "title": "Invite the team",
+      "icon": null,
+      "props": {
+       "Status": "To do",
+       "Priority": "High",
+       "Due": {
+        "start": "2026-12-22"
+       }
+      }
+     },
+     {
+      "id": "000000000000000000000000000000e2",
+      "title": "Import existing docs",
+      "icon": null,
+      "props": {
+       "Status": "To do",
+       "Priority": "Medium",
+       "Due": {
+        "start": "2026-12-28"
+       }
+      }
+     },
+     {
+      "id": "000000000000000000000000000000e3",
+      "title": "Pick a workspace name",
+      "icon": null,
+      "props": {
+       "Status": "Done",
+       "Priority": "Low",
+       "Due": {
+        "start": "2026-12-18"
+       }
+      }
+     }
+    ]
+   }
+  ]
+ }
+]

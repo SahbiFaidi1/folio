@@ -1,0 +1,43 @@
+# Roadmap
+
+The target is the full paid-tier feature set of a modern workspace tool. This file is the honest state of that: what works today, and the ordered steps to the rest.
+
+## Done
+
+1. **Spec** from black-box evidence ([REVERSE-ENGINEERING.md](REVERSE-ENGINEERING.md)).
+2. **Editor**: block editing, slash menu, formatting, comments, history, trash, six database views.
+3. **Server**: accounts (scrypt), sessions, single-use invites, three roles, storage (SQLite), live updates.
+4. **Privacy**: shared vs private storage enforced on the server, with tests.
+5. **AI**: workspace Q&A with tools, page rewrite with review; key never reaches the browser.
+6. **Mac app**: same code, local database, keychain-held key.
+
+## Next, in order
+
+Each step is sized to be one pull request with its own tests.
+
+| # | Step | Why this order |
+|---|---|---|
+| 1 | **Deploy guide + container** (HTTPS reverse proxy, backups of the one database file) | Nothing else matters until the team can reach it |
+| 2 | **Importer** (official export zip → `seed/`), **export** (Markdown/CSV/PDF) | Lets a team move in and, just as important, out |
+| 3 | **File uploads** (images, attachments; size limits, type checks, private files stay private) | Most-missed gap in daily use |
+| 4 | **Per-page permissions and guests** (share a page with named people; link sharing) | Extends the one access function; needs careful tests |
+| 5 | **Real-time co-editing** (per-block operations, presence, cursors) | Today two people in the same block overwrite each other |
+| 6 | **Computed properties**: formulas, rollups, real two-way relations | Needs an expression evaluator |
+| 7 | **More views**: chart, form (public intake), feed; drag to reorder everywhere | Builds on 6 |
+| 8 | **Notifications and inbox** (mentions, comment replies, email digests) | Needs an outbound mail setting |
+| 9 | **Server-side search** with ranking; AI retrieval over it | Scales past what a browser can hold |
+| 10 | **AI everywhere**: inline "continue writing", database autofill, meeting notes, per-space usage limits | Builds on 9 |
+| 11 | **Automations and buttons**, **templates**, **synced blocks** | |
+| 12 | **Admin**: SSO (SAML/OIDC), SCIM, audit log, time-based version history, workspace analytics | The enterprise tier |
+| 13 | **Offline sync** between the Mac app and the online workspace | Needs 5's operation log |
+| 14 | **Public API and webhooks**; **published pages** as a public site | |
+| 15 | **Windows/Linux apps**, signed and notarized Mac build with auto-update; **mobile** | |
+
+## Known limits today
+
+- Two people typing in the same page at once: the later save wins for that page.
+- The Mac app and the online workspace are separate stores.
+- Formulas and rollups display imported values; they are not recalculated.
+- No file upload yet; images come from imported content or by URL.
+- The Mac app is unsigned.
+- The AI path that uses the local Claude sign-in has been exercised up to the sign-in check only; the API-key path has not been run against the live API in this repository's tests (it needs a key).

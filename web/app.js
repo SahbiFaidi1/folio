@@ -1,0 +1,1313 @@
+/* Folio editor — pages and databases.
+   Seed data: data/pages.json, data/dbs.json, data/users.json (imported content, optional).
+   Team edits live in the server's collections (pages, rows, dbs, comments) and override the seed by id. Host services come from platform.js.
+   Doc shapes (all written by this page and by Claude through the db tools):
+     pages/<id>: {title, icon, cover, parent, parentType:'page'|'database'|null, content (Notion-flavoured markdown), deleted, prev (JSON string), updatedAt, by}
+     rows/<id>:  {db, src (source index), title, icon, props (JSON string: {Prop: value}), deleted, order, updatedAt, by}
+     dbs/<id>:   {title, icon, parent, inline, sources (JSON string: [{name, url, schema, views}]), deleted, updatedAt, by}
+     comments/<id>: {page, root (null on a thread's first comment, else that comment's id), quote (page text the thread is about, '' = whole page), text, by, name, at, resolved, deleted}
+     A schema property may carry label (display name) and hidden (deleted from views; data kept).
+*/
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const LS = {get(k, d){try{const v = localStorage.getItem('folio:' + k); return v ? JSON.parse(v) : d}catch{return d}}, set(k, v){try{localStorage.setItem('folio:' + k, JSON.stringify(v))}catch{}}};
+const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+const idOf = u => {const m = String(u || '').replace(/-/g, '').match(/([0-9a-f]{32})(?![0-9a-f])/i); return m ? m[1].toLowerCase() : null};
+const attr = (a, n) => {const m = String(a).match(new RegExp('\\b' + n + '="([^"]*)"')); return m ? m[1] : ''};
+const parseJ = (s, d) => {if (s == null || s === '') return d; if (typeof s !== 'string') return s; try {return JSON.parse(s)} catch {return d}};
+const today = () => {const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')};
+const ago = t => {if (!t) return ''; const s = (Date.now() - t) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; return new Date(t).toLocaleDateString()};
+
+const S = {
+  seedPages: new Map(), seedDbs: new Map(), seedRows: new Map(), users: {},
+  ovPages: new Map(), ovRows: new Map(), ovDbs: new Map(),
+  db: null, user: null, me: null, names: {}, cur: '', editing: null, vs: LS.get('vs', {}),
+  open: new Set(LS.get('open', [])), favs: LS.get('favs', []), recent: LS.get('recent', []),
+  loc: new Map() // id -> 'shared' | 'mine' (only you) | 'owner' (workspace owner only)
+};
+const colPath = (col, loc) => loc === 'mine' && S.me ? `data/users/${S.me}/lists/${col}` : loc === 'owner' ? 'owner' + col : col;
+const locOf = id => {let x = id, n = 0; while (x && n++ < 40) {if (S.loc.has(x)) return S.loc.get(x); x = parentOf(x)} return 'shared'};
+const isPrivate = id => locOf(id) !== 'shared';
+const CSS = $('#css').textContent;
+const toast = (m, ms = 2600) => {const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', ms)};
+
+/* ---------- effective model ---------- */
+const page = id => {const s = S.seedPages.get(id), o = S.ovPages.get(id); if (!s && !o) return null; return o ? {...(s || {}), ...o, id} : s};
+const dbMeta = id => {
+  const s = S.seedDbs.get(id), o = S.ovDbs.get(id); if (!s && !o) return null;
+  const base = s ? {...s, sources: s.sources.map(x => ({name: x.name, url: x.url, schema: x.schema, views: x.views, total: x.total}))} : {};
+  return o ? {...base, ...o, id, sources: o.sources || base.sources} : base;
+};
+const row = id => {
+  const s = S.seedRows.get(id), o = S.ovRows.get(id); if (!s && !o) return null;
+  if (!o) return s;
+  return {...(s || {}), ...o, id, props: {...(s?.props || {}), ...(o.props || {})}};
+};
+const isRow = id => S.seedRows.has(id) || S.ovRows.has(id);
+const isDb = id => S.seedDbs.has(id) || S.ovDbs.has(id);
+const kindOf = id => isDb(id) ? 'db' : isRow(id) ? 'row' : page(id) ? 'page' : null;
+const titleOf = id => {const k = kindOf(id); if (k === 'db') return dbMeta(id).title || 'Untitled database'; if (k === 'row') return row(id).title || 'Untitled'; if (k === 'page') return page(id).title || 'Untitled'; return null};
+const NICON = {clipping: '📎', target: '🎯', laptop: '💻', badge: '📛', conversation: '💬', megaphone: '📣', checklist: '☑️', document: '📄', calendar: '📅', book: '📖', light: '💡', bookmark: '🔖', chart: '📊', person: '👤', people: '👥', home: '🏠', star: '⭐', flag: '🚩', globe: '🌐', briefcase: '💼', gear: '⚙️', mail: '✉️', phone: '📞', lock: '🔒', rocket: '🚀', money: '💰', reorder: '☰', map: '📍', wifi: '📶', color: '🎨', alert: '⚠️', info: 'ℹ️', link: '🔗', clock: '🕒', bell: '🔔', heart: '❤️', search: '🔍', pin: '📌', table: '📋', list: '📋', checkmark: '✅', question: '❓', warning: '⚠️'};
+const iconHtml = (v, dflt = '💡') => {v = String(v || ''); if (/^https:\/\//.test(v)) return `<img class="iimg" src="${esc(v)}" alt="" referrerpolicy="no-referrer">`; return esc(cleanIcon(v) || (v.startsWith('/') ? '📋' : dflt))};
+const GREEK = {alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', tau: 'τ', phi: 'φ', omega: 'ω', Delta: 'Δ', Sigma: 'Σ', Omega: 'Ω', times: '×', cdot: '·', pm: '±', le: '≤', ge: '≥', neq: '≠', approx: '≈', infty: '∞', rightarrow: '→', to: '→', sum: '∑', prod: '∏', int: '∫', in: '∈', forall: '∀', exists: '∃', cup: '∪', cap: '∩', leq: '≤', geq: '≥', ldots: '…', cdots: '⋯', quad: ' ', qquad: '  ', left: '', right: '', mid: '|', log: 'log', ln: 'ln', max: 'max', min: 'min', exp: 'exp'};
+const BB = {N: 'ℕ', R: 'ℝ', Z: 'ℤ', Q: 'ℚ', C: 'ℂ'};
+function texHtml(t) {
+  let h = esc(t);
+  for (let i = 0; i < 4; i++) h = h.replace(/\\textit\{([^{}]*)\}/g, '<i>$1</i>').replace(/\\textbf\{([^{}]*)\}/g, '<b>$1</b>').replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g, '<span class="up">$1</span>').replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '<sup>$1</sup>⁄<sub>$2</sub>').replace(/\\sqrt\{([^{}]*)\}/g, '√($1)').replace(/\\mathbb\{([A-Z])\}/g, (_, c) => BB[c] || c).replace(/\\text(?:it|bf)?\{([^{}]*)\}/g, '$1');
+  return h.replace(/\\([A-Za-z]+)/g, (m, w) => GREEK[w] || '').replace(/\^\{([^{}]*)\}|\^(\w)/g, (_, a, b) => `<sup>${a || b}</sup>`).replace(/_\{([^{}]*)\}|_(\w)/g, (_, a, b) => `<sub>${a || b}</sub>`).replace(/[{}]/g, '');
+}
+const MATH_RE = /(?<![\\\w$])\$((?:\\(?!\$)|[A-Za-z(])(?:[^$\n<]*?[^\s\\])?)\$(?![\w$])/g;
+const cleanIcon = v => {if (!v || typeof v !== 'string') return null; const m = v.match(/^\/?icons\/([a-z-]+?)(?:_[a-z]+)?\.svg$|^\/?icons\/([a-z-]+)_/); if (m) {const k = (m[1] || m[2]); return NICON[k] || NICON[k.split('-')[0]] || NICON[k.split('-').pop()] || '📄'} if (m) return NICON[m[1].split('-')[0]] || '📄'; if (/[\/:]/.test(v) || v.length > 8) return null; return v};
+const iconOf = id => {const k = kindOf(id); const x = k === 'db' ? dbMeta(id) : k === 'row' ? (page(id) || row(id)) : page(id); return cleanIcon(x && x.icon) || (k === 'db' ? '🗃️' : '📄')};
+const parentOf = id => {const k = kindOf(id); if (k === 'row') return row(id).db; if (k === 'db') return dbMeta(id).parent || null; const p = page(id); return p ? p.parent || null : null};
+const gone = id => {let x = id, n = 0; while (x && n++ < 40) {const k = kindOf(x); const o = k === 'db' ? dbMeta(x) : k === 'row' ? row(x) : page(x); if (!o || o.deleted) return !!o; x = parentOf(x)} return false};
+const rowsOf = (dbId, src) => {
+  const out = []; const seen = new Set();
+  const d = S.seedDbs.get(dbId); if (d && d.sources[src]) for (const r of d.sources[src].rows) {seen.add(r.id); const e = row(r.id); if (e && !e.deleted) out.push(e)}
+  const od = S.ovDbs.get(dbId); if (od && od._rows) for (const r of od._rows) if ((r.src | 0) === src && !seen.has(r.id)) {seen.add(r.id); const e = row(r.id); if (e && !e.deleted) out.push(e)}
+  for (const [id, o] of S.ovRows) if (!seen.has(id) && o.db === dbId && (o.src | 0) === src && !o.deleted) out.push(row(id));
+  return out;
+};
+const allIds = () => {const s = new Set([...S.seedPages.keys(), ...S.ovPages.keys(), ...S.seedDbs.keys(), ...S.ovDbs.keys()]); return [...s]};
+const userName = u => {const id = String(u || '').replace('user://', ''); return S.users[id] || S.names[id] || (/^[0-9a-f-]{32,36}$/.test(id) ? 'Former member' : id) || 'Someone'};
+
+/* ---------- order of children by position in the parent's content ---------- */
+const posIn = (parentId, id) => {const c = page(parentId)?.content || ''; const i = c.indexOf(id) >= 0 ? c.indexOf(id) : c.replace(/-/g, '').indexOf(id); return i < 0 ? 1e9 : i};
+let KIDS = null;
+const childrenOf = pid => {
+  if (!KIDS) {
+    KIDS = new Map();
+    for (const id of allIds()) {
+      if (isRow(id)) continue; const k = kindOf(id); if (!k) continue;
+      const o = k === 'db' ? dbMeta(id) : page(id); if (!o || o.deleted) continue;
+      const p = parentOf(id); if (!p || (k === 'db' && o.inline)) continue;
+      (KIDS.get(p) || KIDS.set(p, []).get(p)).push(id);
+    }
+    for (const [p, l] of KIDS) l.sort((a, b) => (posIn(p, a) - posIn(p, b)) || titleOf(a).localeCompare(titleOf(b)));
+  }
+  return KIDS.get(pid) || [];
+};
+const spaceOf = id => {const o = isDb(id) ? dbMeta(id) : page(id); if (S.loc.get(id) && S.loc.get(id) !== 'shared') return 'Private'; return (o && o.space) || 'General'};
+const roots = space => {
+  const out = [];
+  for (const id of allIds()) {
+    if (isRow(id)) continue; const k = kindOf(id); const o = k === 'db' ? dbMeta(id) : page(id); if (!o || o.deleted) continue;
+    const p = parentOf(id); if ((!p || !kindOf(p)) && (!space || spaceOf(id) === space)) out.push(id);
+  }
+  const ord = id => {const o = isDb(id) ? dbMeta(id) : page(id); return o && o.order != null ? o.order : 1e6 + (o && o.updatedAt || 0)};
+  return out.sort((a, b) => ord(a) - ord(b) || titleOf(a).localeCompare(titleOf(b)));
+};
+const spaces = () => ['General', ...new Set([...S.ovPages.values(), ...S.ovDbs.values()].map(o => o.space).filter(s => s && !['General', 'Private', 'Shared'].includes(s)))].sort((x, y) => (y === 'General') - (x === 'General') || x.localeCompare(y));
+
+/* ---------- Notion-flavoured markdown -> safe HTML ---------- */
+const colorCls = c => c ? 'c-' + c.replace(/[^a-z_]/g, '') : '';
+const navLink = (id, text, icon) => {
+  const known = id && kindOf(id); const t = (known && titleOf(id)) || String(text || '').replace(/<[^>]+>/g, '').trim() || 'Untitled';
+  const ic = known ? iconOf(id) : icon;
+  return known ? `\n\n<div class="pl"><a data-nav="${id}"><span class="li-ic">${esc(ic)}</span><span class="li-t">${esc(t)}</span></a></div>\n\n` : `\n\n<div class="pl"><span class="c-gray"><span class="li-ic">${esc(icon)}</span>${esc(t)}</span></div>\n\n`;
+};
+marked.use({gfm: true, renderer: {checkbox(c) {const on = typeof c === 'object' ? c.checked : c; return `<span class="tick">${on ? '☑' : '☐'}</span> `}}});
+function toHtml(md) {
+  md = String(md || '');
+  md = md.split('\n').map(l => {const m = l.match(/^\t+/); if (!m) return l; const rest = l.slice(m[0].length); return /^([-*+]|\d+\.)\s/.test(rest) ? '    '.repeat(m[0].length) + rest : rest}).join('\n');
+  md = md
+    .replace(/^[ \t]*\$\$[ \t]*\n([\s\S]*?)\n[ \t]*\$\$[ \t]*$/gm, (_, t) => `\n\n<div class="math mblk">${texHtml(t.replace(/\\begin\{[a-z*]+\}|\\end\{[a-z*]+\}/g, '').replace(/\\\\|&/g, ' '))}</div>\n\n`)
+    .replace(MATH_RE, (_, t) => `<span class="math">${texHtml(t)}</span>`)
+    .replace(/<toggle[^>]*>[ \t]*\n?[ \t]*([^\n]*)\n/g, (_, t) => `\n\n<details><summary>${t}</summary>\n\n`).replace(/<\/toggle>/g, '\n\n</details>\n\n')
+    .replace(/<page\s+url="([^"]*)"[^>]*>([\s\S]*?)<\/page>/g, (_, u, t) => navLink(idOf(u), t, '📄'))
+    .replace(/<page\s+url="([^"]*)"[^>]*\/>/g, (_, u) => navLink(idOf(u), '', '📄'))
+    .replace(/<database\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/database>)/g, (_, a, t) => {const id = idOf(attr(a, 'url')); return attr(a, 'inline') === 'true' && id && isDb(id) ? `\n\n<div class="dbembed" data-db="${id}"></div>\n\n` : navLink(id, t, '🗃️')})
+    .replace(/<mention-(page|database)\s+url="([^"]*)"[^>]*?(?:\/>|>([\s\S]*?)<\/mention-\1>)/g, (_, k, u, t) => {const id = idOf(u); return id && kindOf(id) ? `<a data-nav="${id}">${esc(iconOf(id))} ${esc(titleOf(id))}</a>` : esc(String(t || 'page').replace(/<[^>]+>/g, ''))})
+    .replace(/<mention-user\s+url="([^"]*)"[^>]*?(?:\/>|>([\s\S]*?)<\/mention-user>)/g, (_, u, t) => '@' + esc(t || userName(u)))
+    .replace(/<mention-date\s+([^>]*?)\/?>(?:<\/mention-date>)?/g, (_, a) => esc(attr(a, 'start') + (attr(a, 'end') ? ' → ' + attr(a, 'end') : '')))
+    .replace(/<callout([^>]*)>/g, (_, a) => `\n\n<div class="callout ${colorCls(attr(a, 'color'))}"><span class="ci">${iconHtml(attr(a, 'icon'))}</span><div>\n\n`)
+    .replace(/<\/callout>/g, '\n\n</div></div>\n\n')
+    .replace(/<columns[^>]*>/g, '\n\n<div class="cols">\n\n').replace(/<\/columns>/g, '\n\n</div>\n\n')
+    .replace(/<column[^>]*>/g, '\n\n<div>\n\n').replace(/<\/column>/g, '\n\n</div>\n\n')
+    .replace(/<\/summary>/g, '</summary>\n\n').replace(/<\/details>/g, '\n\n</details>\n\n')
+    .replace(/<image\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/image>)/g, (m, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); if (!/^img\/[\w./-]+$/.test(u)) return m; const cap = (t || '').replace(/<[^>]+>/g, '').trim(); return `\n\n<figure class="nimg"><img src="${esc(u)}" alt="${esc(cap)}" loading="lazy">${cap ? `<figcaption>${esc(cap)}</figcaption>` : ''}</figure>\n\n`})
+    .replace(/<(image|file|pdf|video|audio|embed)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); const lab = (t || '').replace(/<[^>]+>/g, '').trim() || (k === 'image' ? 'Image' : k.toUpperCase()); return u.startsWith('https://') ? `<a class="file" href="${esc(u)}">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</a>` : `<span class="file">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</span>`})
+    .replace(/<(bookmark|link_preview)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'url') || attr(a, 'source'); return u.startsWith('https://') ? `<a class="file" href="${esc(u)}">🔗 ${esc((t || '').trim() || u)}</a>` : ''})
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_, t, u) => `[🖼 ${t || 'Image'}](${u})`)
+    .replace(/<(unknown|table_of_contents|synced_block_reference|meeting-notes|transcript)[^>]*\/>/g, '')
+    .replace(/<\/?synced_block[^>]*>/g, '')
+    .replace(/<empty-block\s*\/>/g, '<br>')
+    .replace(/\s*\{color="([a-z_]+)"\}\s*$/gm, '')
+    .replace(/\scolor="([a-z_]+)"/g, (_, c) => ` class="${colorCls(c)}"`);
+  const html = marked.parse(md);
+  const frag = DOMPurify.sanitize(html, {RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'iframe'], FORBID_ATTR: ['style', 'color', 'bgcolor']});
+  for (const im of frag.querySelectorAll('img')) if (!/^img\/[\w./-]+$/.test(im.getAttribute('src') || '')) im.remove();
+  for (const im of frag.querySelectorAll('img[src^="img/f/"]')) {const n = im.getAttribute('src').slice(6); im.removeAttribute('src'); packImg(n).then(u => {if (u) im.src = u}).catch(() => {})}
+  for (const a of frag.querySelectorAll('a[href]')) {
+    const h = a.getAttribute('href'); const id = /notion\.(so|com)|^\/|^[0-9a-f-]{32,36}$/.test(h) ? idOf(h) : null;
+    if (id && kindOf(id)) {a.removeAttribute('href'); a.dataset.nav = id}
+    else if (!h.startsWith('https://')) a.removeAttribute('href');
+    else {a.target = '_blank'; a.rel = 'noopener'}
+  }
+  return frag;
+}
+function renderContent(host, md) {
+  const root = host.shadowRoot || host.attachShadow({mode: 'open'});
+  root.innerHTML = `<style>${CSS}:host{display:block}</style>`;
+  const w = document.createElement('div'); w.className = 'ct'; w.append(toHtml(md)); root.append(w);
+  for (const e of root.querySelectorAll('.dbembed')) mountDb(e, e.dataset.db, {inline: true});
+}
+
+/* ---------- shared storage ---------- */
+const PEND = new Map();
+async function write(col, id, data) {
+  const key = col + '/' + id; data = {...data, updatedAt: Date.now(), by: S.me || null};
+  const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs;
+  map.set(id, decode(col, data)); KIDS = null; refresh();
+  if (!S.db) {toast('Not saved: shared storage is not connected (sign in to Claude to edit).'); return}
+  const was = S.loc.get(id); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
+  const want = par ? locOf(par) : data.space === 'Private' ? (was === 'owner' ? 'owner' : 'mine') : was || 'shared';
+  S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want);
+  const path = colPath(col, S.loc.get(id)) + '/' + id; const oldPath = was && was !== S.loc.get(id) ? colPath(col, was) + '/' + id : null;
+  const prev = PEND.get(key) || Promise.resolve();
+  const p = prev.then(() => S.db.doc(path).set(data)).then(() => oldPath && unshare(oldPath)).catch(e => toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'));
+  PEND.set(key, p); return p;
+}
+// Removes the copy left behind when an item moves to another location. Where the store cannot delete, a tombstone
+// without any content replaces it, so nothing of the item stays readable there.
+async function unshare(path) {
+  const ref = S.db.doc(path);
+  try {if (typeof ref.delete === 'function') {await ref.delete(); return}} catch {}
+  await ref.set({moved: true, deleted: true, title: '', content: '', props: '{}', sources: '[]', updatedAt: Date.now()});
+}
+function decode(col, d) {
+  const o = {...d};
+  if (col === 'rows') o.props = parseJ(d.props, {});
+  if (col === 'dbs' && d.sources != null) o.sources = parseJ(d.sources, []);
+  if (col === 'dbs' && typeof d.seedRows === 'string') {const t = parseJ(d.seedRows, []); o._rows = Array.isArray(t) ? t : (t.rows || []).map((v, n) => {if (t.fmt === 2) v = [String(n), v[0], null, 0, ...v.slice(1)]; const r = {id: (t.idp || '') + v[0], title: t.titles ? t.titles[v[1]] : v[1], icon: v[2], src: v[3], db: t.db, props: {}}; t.cols.forEach((c, i) => {let x = v[4 + i]; if (t.dicts && t.dicts[c] && x != null) x = t.dicts[c][x]; if (x != null) r.props[c] = x}); return r}); for (const r of o._rows) if (r && r.id) S.seedRows.set(r.id, r)}
+  return o;
+}
+function savePage(id, patch, keepHistory) {
+  const cur = page(id) || {};
+  const doc = {title: cur.title ?? '', icon: cur.icon ?? null, cover: cur.cover ?? null, parent: cur.parent ?? null, parentType: cur.parentType ?? null, content: cur.content ?? '', deleted: !!cur.deleted, prev: S.ovPages.get(id)?.prev || '[]', ...(cur.space ? {space: cur.space} : {}), ...(cur.order != null ? {order: cur.order} : {}), ...(cur.full ? {full: true} : {})};
+  if (keepHistory && patch.content !== undefined && patch.content !== cur.content) {const h = parseJ(doc.prev, []); h.unshift({content: cur.content || '', title: cur.title || '', at: cur.updatedAt || null, by: cur.by || null}); doc.prev = JSON.stringify(h.slice(0, 5))}
+  return write('pages', id, {...doc, ...patch});
+}
+function saveRow(id, patch) {
+  const cur = row(id) || {};
+  const props = {...(cur.props || {}), ...(patch.props || {})};
+  return write('rows', id, {db: cur.db ?? patch.db, src: cur.src ?? patch.src ?? 0, title: patch.title ?? cur.title ?? '', icon: patch.icon ?? cur.icon ?? null, props: JSON.stringify(props), deleted: patch.deleted ?? !!cur.deleted, order: cur.order ?? Date.now()});
+}
+function saveDb(id, mut) {
+  const m = dbMeta(id); const next = JSON.parse(JSON.stringify({title: m.title, icon: m.icon || null, parent: m.parent || null, inline: !!m.inline, sources: m.sources, deleted: !!m.deleted}));
+  mut(next);
+  const raw = S.ovDbs.get(id)?.seedRows; const sp = S.ovDbs.get(id)?.space;
+  return write('dbs', id, {...next, sources: JSON.stringify(next.sources), ...(typeof raw === 'string' ? {seedRows: raw} : {}), ...(sp ? {space: sp} : {})});
+}
+async function connect() {
+  let settled = false; const tm = setTimeout(() => {if (!settled) toast('Shared edits are still loading…')}, 10000);
+  try {
+    const db = await window.claude?.use?.('db'); settled = true; clearTimeout(tm);
+    if (!db) {$('#who').textContent = 'Read-only snapshot'; return}
+    S.db = db;
+    try {const u = await window.claude?.use?.('user'); if (u) {S.user = u; S.me = await u.id?.().catch(() => null); const me = await u.me?.().catch(() => null); if (me?.name) {$('#who').textContent = me.name; S.myName = me.name}}} catch {}
+    const listen = (col, loc, quiet) => {
+      const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs; const mine = new Set();
+      db.collection(colPath(col, loc)).onSnapshot(snap => {
+        let ch = false;
+        for (const d of snap.docs) {if (d.data()?.moved) continue; mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if (!o || o.updatedAt !== v.updatedAt) {map.set(d.id, v); ch = true}}
+        const ids = new Set(snap.docs.filter(d => !d.data()?.moved).map(d => d.id)); if (!snap.metadata?.fromCache) for (const k of [...mine]) if (!ids.has(k) && !PEND.has(col + '/' + k)) {mine.delete(k); map.delete(k); ch = true}
+        if (ch) {KIDS = null; refresh(true)}
+      }, e => {if (!quiet) toast('Shared storage error: ' + (e && e.message || e))});
+    };
+    for (const cl of ['shared', 'mine', 'owner']) if (cl !== 'mine' || S.me) db.collection(colPath('comments', cl)).onSnapshot(snap => {let ch = false; for (const d of snap.docs) {const v = {...d.data(), id: d.id}; const o = S.comments.get(d.id); if (!o || o.at !== v.at || o.resolved !== v.resolved || o.deleted !== v.deleted || o.text !== v.text) {S.comments.set(d.id, v); ch = true}} if (ch) {drawComments(); paintComments(); updCmBtn()}}, () => {});
+    for (const col of ['pages', 'rows', 'dbs']) {listen(col, 'shared'); if (S.me) listen(col, 'mine', true); listen(col, 'owner', true)}
+  } catch (e) {settled = true; clearTimeout(tm); $('#who').textContent = 'Read-only snapshot'}
+}
+async function nameOf(id) {if (!id) return ''; if (S.names[id]) return S.names[id]; try {const p = await S.user?.profiles?.([id]); S.names[id] = (p && p[id] && p[id].name) || 'Someone'} catch {S.names[id] = 'Someone'} return S.names[id]}
+
+/* ---------- sidebar ---------- */
+function treeItem(id, d) {
+  const kids = isDb(id) ? [] : childrenOf(id); const open = S.open.has(id);
+  let h = `<div class="ti${S.cur === id ? ' on' : ''}${open ? ' open' : ''}" style="--d:${d}" data-nav="${id}"><span class="ib"><span class="ic">${esc(iconOf(id))}</span>${isDb(id) ? '' : `<button class="tw" data-a="tw" data-id="${id}" aria-label="${open ? 'Collapse' : 'Expand'}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`}</span><span class="tt">${esc(titleOf(id))}</span>${isDb(id) ? '' : `<button class="add" data-a="addsub" data-id="${id}" title="Add a page inside">＋</button>`}</div>`;
+  if (open && d < 8) {for (const k of kids) h += treeItem(k, d + 1); if (!kids.length && !isDb(id)) h += `<div class="ti empty" style="--d:${d + 1}"><span class="tt">No pages inside</span></div>`}
+  return h;
+}
+function drawTree() {
+  const favs = S.favs.filter(id => kindOf(id) && !gone(id));
+  const sec = (t, add) => `<div class="sec">${t}${add ? `<button class="sadd" data-a="${add}" title="New page">＋</button>` : ''}</div>`;
+  const priv = roots('Private'), shared = roots('Shared');
+  let h = favs.length ? sec('Favorites') + favs.map(id => treeItem(id, 0)).join('') : '';
+  h += sec('Private', 'newpriv') + (priv.length ? priv.map(id => treeItem(id, 0)).join('') : '<div class="ti empty" style="--d:0"><span class="tt">No pages inside</span></div>');
+  h += sec('Teamspaces');
+  for (const sp of spaces()) {
+    const r = roots(sp); if (!r.length && sp !== 'General') continue; const k = 'space:' + sp; const open = !S.closed?.has(k);
+    h += `<div class="ti tsp" style="--d:0" data-a="tsp" data-id="${esc(k)}"><span class="ic"><span class="tsl">${esc(sp[0])}</span></span><span class="tt">${esc(sp)}</span><button class="add" data-a="newteam" data-id="${esc(sp)}" title="New page in ${esc(sp)}">＋</button></div>`;
+    if (open) h += r.map(id => treeItem(id, 1)).join('');
+  }
+  if (shared.length) h += sec('Shared') + shared.map(id => treeItem(id, 0)).join('');
+  $('#tree').innerHTML = h;
+}
+function revealInTree(id) {let p = parentOf(id), n = 0; while (p && n++ < 20) {S.open.add(p); p = parentOf(p)} LS.set('open', [...S.open])}
+
+/* ---------- routing ---------- */
+const go = id => {location.hash = id ? 'p-' + id : ''; $('#app').classList.remove('open')};
+function route() {
+  const h = location.hash.slice(1);
+  S.cur = h.startsWith('p-') ? h.slice(2) : h === 'trash' ? 'trash' : '';
+  if (S.cur && S.cur !== 'trash') {revealInTree(S.cur); S.recent = [S.cur, ...S.recent.filter(x => x !== S.cur)].slice(0, 12); LS.set('recent', S.recent)}
+  S.editing = null; CM.draft = null; render(); $('#scroll').scrollTop = 0; drawComments();
+}
+function crumbs() {
+  const c = []; let x = S.cur, n = 0; while (x && kindOf(x) && n++ < 12) {c.unshift(x); x = parentOf(x)}
+  $('#crumbs').innerHTML = c.map(id => `<a data-nav="${id}"><span class="cic">${esc(iconOf(id))}</span>${esc(titleOf(id))}</a>`).join('<span>/</span>') || '<a data-nav="">🏠 Home</a>';
+  $('#bFav').textContent = S.favs.includes(S.cur) ? '★' : '☆'; updCmBtn();
+}
+let refreshT;
+function refresh(remote) {
+  clearTimeout(refreshT);
+  refreshT = setTimeout(() => {
+    drawTree(); crumbs();
+    if (S.editing) return; // never redraw under someone typing
+    const a = document.activeElement; if (remote && a && (a.isContentEditable || /INPUT|TEXTAREA/.test(a.tagName))) {for (const m of mounted) m.body && m.draw(); return}
+    if (a && a.closest && (a.closest('.edr') || a.closest('#cp'))) {for (const m of mounted) m.body && m.draw(); return}
+    if ($('#pop').style.display === 'block') {for (const m of mounted) m.draw(); return}
+    render(true);
+  }, 60);
+}
+
+/* ---------- views ---------- */
+let mounted = [];
+function render(keep) {
+  if (E.id) {flushSave(); E.id = null; E.el = null} menu.close();
+  const y = $('#scroll').scrollTop; mounted = []; drawTree(); crumbs();
+  const v = $('#view'); const id = S.cur;
+  if (!id) homeView(v); else if (id === 'trash') trashView(v); else {
+    const k = kindOf(id);
+    if (!k) v.innerHTML = `<div class="pg"><div class="top-pad"></div><h1 class="ttl">Page not found</h1><p class="hint">It may have been deleted, or you may not have access to it.</p><button class="btn" data-nav="">Go home</button></div>`;
+    else if (k === 'db') dbPage(v, id); else pageView(v, id);
+  }
+  if (keep) $('#scroll').scrollTop = y;
+}
+function homeView(v) {
+  setEdited(null);
+  const h = new Date().getHours(); const greet = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+  const edits = [...S.ovPages.entries(), ...S.ovRows.entries()].filter(([id, o]) => o.updatedAt && !o.deleted && kindOf(id)).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 10);
+  const card = (id, sub) => `<div class="hc" data-nav="${id}"><div class="hb"><span class="he">${esc(iconOf(id))}</span></div><b>${esc(titleOf(id))}</b><small>${esc(sub || '')}</small></div>`;
+  const rec = S.recent.filter(id => kindOf(id) && !gone(id)).slice(0, 10);
+  v.innerHTML = `<div class="home"><h1 id="greet">${greet}</h1>
+  <h2>🕘 Recently visited</h2><div class="cards">${(rec.length ? rec : roots('General').slice(0, 8)).map(id => card(id, pathOf(id).split(' / ')[0] || '')).join('')}</div>
+  <h2>📌 General</h2><div class="cards">${roots('General').map(id => card(id, isDb(id) ? 'Database' : childrenOf(id).length + ' pages')).join('')}</div>
+  <h2>✏️ Latest team edits</h2>${edits.length ? `<div class="lst">${edits.map(([id, o]) => `<div class="li" data-nav="${id}"><span>${esc(iconOf(id))}</span><span>${esc(titleOf(id))}</span><span class="lp hint" data-who="${esc(o.by || '')}">${ago(o.updatedAt)}</span></div>`).join('')}</div>` : '<p class="hint">No edits yet — nothing has been changed.</p>'}</div>`;
+  S.user?.me?.().then(me => {const g = $('#greet'); if (g && me && me.name) g.textContent = greet + ', ' + me.name.split(' ')[0]}).catch(() => {});
+  fillNames(v);
+}
+async function fillNames(el) {for (const e of el.querySelectorAll('[data-who]')) {const id = e.dataset.who; if (id) {const n = await nameOf(id); e.textContent = n + ' · ' + e.textContent}}}
+function trashView(v) {
+  const items = [];
+  for (const [id, o] of S.ovPages) if (o.deleted) items.push(id);
+  for (const [id, o] of S.ovRows) if (o.deleted) items.push(id);
+  for (const [id, o] of S.ovDbs) if (o.deleted) items.push(id);
+  setEdited(null); v.innerHTML = `<div class="pg"><div class="top-pad"></div><h1 class="ttl">Trash</h1><p class="hint">Deleted pages, rows and databases. Restore puts them back where they were.</p><div class="lst">${items.map(id => `<div class="li"><span>${esc(iconOf(id))}</span><span>${esc(titleOf(id))}</span><span class="lp"><button class="btn" data-a="restore" data-id="${id}">Restore</button></span></div>`).join('') || '<p class="hint">Trash is empty.</p>'}</div></div>`;
+}
+function pageView(v, id) {
+  const k = kindOf(id); const p = page(id) || {}; const r = k === 'row' ? row(id) : null; const o = r ? (S.ovRows.get(id) || p) : p;
+  const title = r ? r.title : p.title; const content = p.content || '';
+  setEdited(o);
+  const cov = typeof p.cover === 'string' && /^img\/[\w./-]+$/.test(p.cover) ? p.cover : '';
+  v.innerHTML = `${p.cover ? `<div class="cover">${cov ? `<img src="${esc(cov)}" alt="">` : ''}</div>` : ''}<div class="pg${p.cover ? ' has-cover' : ''}${p.full ? ' wide' : ''}"><div class="top-pad"></div>
+   ${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" title="Change icon">${esc(iconOf(id))}</div>` : ''}
+   <div class="bar">${hasIcon(id) ? '' : `<button data-a="icon" data-id="${id}">☺ Add icon</button>`}<button data-a="cmt">💬 Add comment</button><button data-a="addsub" data-id="${id}">＋ Sub-page</button><button data-a="newdb" data-id="${id}">＋ Database</button><button data-a="ask" data-id="${id}">✦ Ask Claude</button><button data-a="move" data-id="${id}">↪ Move</button>${parseJ(S.ovPages.get(id)?.prev, []).length ? `<button data-a="hist" data-id="${id}">⟲ History</button>` : ''}<button data-a="del" data-id="${id}">🗑 Delete</button></div>
+   <h1 class="ttl" contenteditable="true" spellcheck="true" id="ttl">${esc(title || '')}</h1>
+   ${r ? propsPanel(id) : ''}
+   <div id="body"></div>
+   <div id="kids"></div></div>`;
+  fillNames(v);
+  const t = $('#ttl');
+  t.addEventListener('keydown', e => {if (e.key === 'Enter' || (e.key === 'ArrowDown')) {e.preventDefault(); t.blur(); const f = E.blocks.find(b => txOf(b)); if (f) setCaret(txOf(f), 0); else insertBlock(null, {t: 'p', ind: 0, text: ''})}});
+  t.addEventListener('blur', () => {const nt = t.textContent.trim(); if (nt !== (title || '')) r ? saveRow(id, {title: nt}) : savePage(id, {title: nt})});
+  const body = $('#body');
+  mountEditor(body, id);
+  const linked = new Set((content.match(/[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) || []).map(x => x.replace(/-/g, '')));
+  const extra = childrenOf(id).filter(c => !linked.has(c));
+  if (extra.length) $('#kids').innerHTML = `<div class="ct">${extra.map(c => `<div class="pl"><a data-nav="${c}">${esc(iconOf(c))} ${esc(titleOf(c))}</a></div>`).join('')}</div>`;
+}
+function propsPanel(id) {
+  const r = row(id); const m = dbMeta(r.db); const sch = m?.sources?.[r.src | 0]?.schema || {};
+  return `<div class="props">${Object.entries(sch).filter(([, s]) => s.type !== 'title' && !s.hidden).map(([n, s]) => `<div class="pr"><div class="pn"><span class="ti2">${typeIcon(s.type)}</span>${esc(label(n, s))}</div>${cell(r, n, s)}</div>`).join('')}<div class="pr"><div class="pn"><span class="ti2">↗</span>Database</div><div class="pv ro"><a class="rl" data-nav="${r.db}">${esc(m?.title || '')}</a></div></div></div>`;
+}
+const hasIcon = id => {const k = kindOf(id); const x = k === 'db' ? dbMeta(id) : k === 'row' ? (page(id) || row(id)) : page(id); return !!cleanIcon(x && x.icon)};
+function setEdited(o) {const e = $('#edited'); if (!e) return; e.textContent = o && o.updatedAt ? 'Edited ' + ago(o.updatedAt) : ''; if (o && o.by) nameOf(o.by).then(n => {if (e.textContent) e.textContent = 'Edited by ' + n + ' · ' + ago(o.updatedAt)})}
+const TI = {
+  title: '<text x="8" y="12" text-anchor="middle" font-size="10" font-weight="600" fill="currentColor" stroke="none">Aa</text>',
+  text: '<path d="M3 4.5h10M3 8h10M3 11.5h6"/>', number: '<path d="M6 3l-1.5 10M11.5 3L10 13M3 6h10.5M2.5 10H13"/>',
+  select: '<circle cx="8" cy="8" r="5.5"/><path d="M5.8 7l2.2 2.2L10.2 7"/>', status: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 010 11z" fill="currentColor"/>',
+  multi_select: '<path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5"/><circle cx="3" cy="4.5" r=".6" fill="currentColor"/><circle cx="3" cy="8" r=".6" fill="currentColor"/><circle cx="3" cy="11.5" r=".6" fill="currentColor"/>',
+  date: '<rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/>', person: '<circle cx="8" cy="5.5" r="2.7"/><path d="M2.8 13.5c.6-2.6 2.7-4 5.2-4s4.6 1.4 5.2 4"/>',
+  checkbox: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.2 8.2l2 2 3.8-4.2"/>', url: '<path d="M7 9a2.8 2.8 0 004 0l2-2a2.8 2.8 0 00-4-4l-.8.8M9 7a2.8 2.8 0 00-4 0l-2 2a2.8 2.8 0 004 4l.8-.8"/>',
+  email: '<circle cx="8" cy="8" r="2.5"/><path d="M10.5 8v1a1.8 1.8 0 003.5 0V8a6 6 0 10-2.4 4.8"/>', phone_number: '<path d="M4 2.5h2l1 3-1.5 1a7 7 0 003.5 3.5l1-1.5 3 1v2a1.5 1.5 0 01-1.5 1.5A10.5 10.5 0 012.5 4 1.5 1.5 0 014 2.5z"/>',
+  relation: '<path d="M5 11l6-6M6 5h5v5"/>', rollup: '<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>', formula: '<path d="M12 3.5H4.5L8.5 8l-4 4.5H12"/>',
+  files: '<path d="M10.5 5.5l-4.3 4.3a1.3 1.3 0 001.8 1.8l4.6-4.6a2.6 2.6 0 00-3.7-3.7L4.3 7.9a3.9 3.9 0 005.5 5.5L13 10.2"/>',
+  created_time: '<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/>', button: '<rect x="2" y="4.5" width="12" height="7" rx="2"/>', unique_id: '<path d="M4 4v8M7 4h2.2a4 4 0 010 8H7z"/>', location: '<path d="M8 14s4.5-4.2 4.5-7.5a4.5 4.5 0 00-9 0C3.5 9.8 8 14 8 14z"/><circle cx="8" cy="6.5" r="1.5"/>'
+};
+TI.people = TI.person; TI.created_by = TI.last_edited_by = TI.person; TI.last_edited_time = TI.created_time; TI.auto_increment_id = TI.unique_id; TI.verification = TI.checkbox;
+const typeIcon = t => `<svg class="pti" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">${TI[t] || TI.text}</svg>`;
+const nDate = (x, withTime) => {const m = String(x || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/); if (!m) return String(x || ''); const dt = new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)); let s = dt.toLocaleDateString('en-US', {month: 'long', day: 'numeric', year: 'numeric'}); if (m[4] && (withTime || m[4] !== '00' || m[5] !== '00')) s += ' ' + dt.toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit'}); return s};
+const RO = new Set(['formula', 'rollup', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by', 'unique_id', 'auto_increment_id', 'button', 'verification', 'files', 'location']);
+const optColor = (s, name) => {const o = (s.options || []).find(o => o.name === name); return o && o.color ? 't-' + o.color.replace(/[^a-z]/g, '') : ''};
+function fmt(v, s) {
+  const t = s.type;
+  if (v == null || v === '' || (Array.isArray(v) && !v.length)) return '';
+  if (t === 'select' || t === 'status') return `<span class="tag ${optColor(s, v)}">${esc(v)}</span>`;
+  if (t === 'multi_select') return (Array.isArray(v) ? v : [v]).map(x => `<span class="tag ${optColor(s, x)}">${esc(x)}</span>`).join('');
+  if (t === 'checkbox') return v === true || v === '__YES__' ? '☑' : '☐';
+  if (t === 'date' || t === 'created_time' || t === 'last_edited_time') {const d = typeof v === 'object' ? v : {start: v}; return esc(nDate(d.start, t !== 'date') + (d.end ? ' → ' + nDate(d.end) : ''))}
+  if (t === 'relation') return (Array.isArray(v) ? v : [v]).map(x => {const id = idOf(x) || x; return kindOf(id) ? `<a class="rl" data-nav="${id}">${esc(titleOf(id))}</a>` : ''}).join('') || '';
+  if (t === 'person' || t === 'people' || t === 'created_by' || t === 'last_edited_by') return esc((Array.isArray(v) ? v : [v]).map(userName).join(', '));
+  if (t === 'url') {const u = String(v); return u.startsWith('https://') ? `<a class="ul" href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/(www\.)?/, ''))}</a>` : esc(u)}
+  if (t === 'number') return esc(typeof v === 'number' ? v.toLocaleString() : v);
+  if (Array.isArray(v)) return esc(v.join(', '));
+  if (typeof v === 'object') return esc(JSON.stringify(v));
+  return inlineMd(v);
+}
+function inlineMd(v) {
+  const t = String(v); if (!/[<\[*_`]/.test(t)) return esc(t);
+  const f = DOMPurify.sanitize(marked.parseInline(t.replace(/<br\s*\/?>/g, ' ')), {RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: ['b', 'strong', 'i', 'em', 'u', 's', 'code', 'a', 'span'], ALLOWED_ATTR: ['href']});
+  for (const a of f.querySelectorAll('a')) {const h = a.getAttribute('href') || ''; if (h.startsWith('https://')) {a.target = '_blank'; a.rel = 'noopener'} else a.removeAttribute('href')}
+  const d = document.createElement('div'); d.append(f); return d.innerHTML;
+}
+const plainTitle = t => String(t || '').replace(/<[^>]+>/g, '').replace(/\*\*/g, '');
+function cell(r, n, s) {
+  const v = s.type === 'title' ? r.title : r.props?.[n];
+  const ro = RO.has(s.type);
+  const h = fmt(v, s);
+  return `<div class="pv${ro ? ' ro' : ''}" ${ro ? '' : `data-a="pv" data-row="${r.id}" data-prop="${esc(n)}"`}>${h || '<span class="empty">Empty</span>'}</div>`;
+}
+
+/* ---------- databases ---------- */
+function dbPage(v, id) {
+  const m = dbMeta(id);
+  setEdited(S.ovDbs.get(id));
+  v.innerHTML = `<div class="pg wide"><div class="top-pad" style="height:60px"></div>${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" style="font-size:40px">${esc(iconOf(id))}</div>` : ''}<h1 class="ttl" contenteditable="true" id="ttl">${esc(m.title || '')}</h1><div class="bar"><button data-a="addprop" data-db="${id}">＋ Property</button><button data-a="addview" data-db="${id}">＋ View</button><button data-a="ask" data-id="${id}">✦ Ask Claude</button><button data-a="move" data-id="${id}">↪ Move</button><button data-a="del" data-id="${id}">🗑 Delete</button></div><div id="dbm"></div></div>`;
+  const t = $('#ttl'); t.addEventListener('keydown', e => {if (e.key === 'Enter') {e.preventDefault(); t.blur()}});
+  t.addEventListener('blur', () => {const nt = t.textContent.trim(); if (nt !== m.title) saveDb(id, x => x.title = nt)});
+  mountDb($('#dbm'), id, {inline: false});
+}
+function vsOf(dbId) {return S.vs[dbId] || (S.vs[dbId] = {v: 0, src: 0, q: '', sort: null, month: null})}
+function mountDb(el, dbId, opt) {
+  const m = dbMeta(dbId); if (!m) {el.textContent = 'Database not found'; return}
+  const st = vsOf(dbId);
+  el.className = 'dbw';
+  const views = () => {const s = dbMeta(dbId).sources?.[st.src] || {}; return (s.views && s.views.length ? s.views : [{name: 'Table', type: 'table'}])};
+  el.innerHTML = `<div class="dbh">${opt.inline ? `<h3 data-nav="${dbId}">${esc(iconOf(dbId))} ${esc(m.title)}</h3>` : ''}</div><div class="vtabs"></div><div class="dbody"></div>`;
+  const tabs = el.querySelector('.vtabs'), body = el.querySelector('.dbody');
+  const M = {el, body, draw: null, dbId};
+  const drawTabs = () => {
+    const mm = dbMeta(dbId); const vv = views(); if (st.v >= vv.length) st.v = 0;
+    tabs.innerHTML = (mm.sources.length > 1 ? `<select data-a="src" aria-label="Data source">${mm.sources.map((s, i) => `<option value="${i}"${i === st.src ? ' selected' : ''}>${esc(s.name || 'Source ' + (i + 1))}</option>`).join('')}</select>` : '') +
+      vv.map((x, i) => `<button class="${i === st.v ? 'on' : ''}" data-a="view" data-db="${dbId}" data-v="${i}">${({board: '▥', list: '☰', gallery: '▦', calendar: '▣', timeline: '⇥', chart: '◔'}[x.type] || '⊞')} ${esc(x.name || x.type)}</button>`).join('') +
+      `<div class="dtools"><button class="btn${st.f && st.f.q ? ' on' : ''}" data-a="filter" data-db="${dbId}">${st.f && st.f.q ? '⚲ ' + esc(st.f.q) : 'Filter'}</button> <input type="search" placeholder="🔍 Search" value="${esc(st.q)}" aria-label="Search rows"><button class="btn pri" data-a="addrow" data-db="${dbId}">New</button></div>`;
+    const q = tabs.querySelector('input'); q.addEventListener('input', () => {st.q = q.value; draw()});
+    tabs.querySelector('select')?.addEventListener('change', e => {st.src = +e.target.value; st.v = 0; drawTabs(); draw()});
+  };
+  const draw = () => {
+    const mm = dbMeta(dbId); if (!mm) return; const src = mm.sources?.[st.src] || {schema: {}}; const sch = src.schema || {}; const vv = views(); const view = vv[st.v] || vv[0];
+    let rows = rowsOf(dbId, st.src);
+    if (st.f && st.f.q) {const q = st.f.q.toLowerCase(); const val = r => st.f.p === '__any' ? r.title + ' ' + JSON.stringify(r.props) : st.f.p === '__title' ? r.title : (r.props?.[st.f.p] == null ? '' : typeof r.props[st.f.p] === 'object' ? JSON.stringify(r.props[st.f.p]) : String(r.props[st.f.p])); rows = rows.filter(r => String(val(r) || '').toLowerCase().includes(q))}
+    if (st.q) {const q = st.q.toLowerCase(); rows = rows.filter(r => (r.title + ' ' + JSON.stringify(r.props)).toLowerCase().includes(q))}
+    if (st.sort) {const {p, dir} = st.sort; const key = r => {const x = p === '__title' ? r.title : r.props?.[p]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : x}; rows = rows.slice().sort((a, b) => {const x = key(a), y = key(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * dir})}
+    const total = src.total && src.total > (S.seedDbs.get(dbId)?.sources?.[st.src]?.rows?.length || 0) ? ` · snapshot holds ${S.seedDbs.get(dbId).sources[st.src].rows.length} of ${src.total} rows from the import` : '';
+    const type = view.type || 'table';
+    if (type === 'board') body.innerHTML = boardHtml(dbId, rows, sch, view);
+    else if (type === 'gallery') body.innerHTML = galleryHtml(rows, sch);
+    else if (type === 'list') body.innerHTML = listHtml(rows, sch);
+    else if (type === 'timeline') body.innerHTML = tlHtml(dbId, rows, sch, st);
+    else if (type === 'calendar') body.innerHTML = calHtml(dbId, rows, sch, st);
+    else body.innerHTML = tableHtml(dbId, rows, sch);
+    body.insertAdjacentHTML('beforeend', `<div class="cnt">${rows.length} rows${esc(total)}</div>`);
+    M.rows = rows; M.sch = sch;
+  };
+  M.draw = draw; M.drawTabs = drawTabs; mounted.push(M); el.__m = M;
+  drawTabs(); draw();
+}
+function visibleProps(sch) {const e = Object.entries(sch).filter(([, s]) => !s.hidden); const t = e.filter(([, s]) => s.type === 'title'); return [...t, ...e.filter(([, s]) => s.type !== 'title')]}
+function tableHtml(dbId, rows, sch) {
+  const st = vsOf(dbId); const cols = visibleProps(sch); if (!cols.length) cols.push(['Name', {type: 'title'}]);
+  const arrow = n => st.sort && st.sort.p === n ? (st.sort.dir > 0 ? ' ↑' : ' ↓') : '';
+  return `<div class="tbl"><table><thead><tr>${cols.map(([n, s]) => `<th data-a="colmenu" data-db="${dbId}" data-p="${esc(s.type === 'title' ? '__title' : n)}"><span class="ti2">${typeIcon(s.type)}</span>${esc(label(n, s))}${arrow(s.type === 'title' ? '__title' : n)}</th>`).join('')}</tr></thead><tbody>${
+    rows.map(r => `<tr>${cols.map(([n, s]) => s.type === 'title' ? `<td class="tc"><div class="pv" data-a="pv" data-row="${r.id}" data-prop="${esc(n)}"><span>${esc(cleanIcon(r.icon) ? cleanIcon(r.icon) + ' ' : '')}${esc(r.title) || '<span class="empty">Untitled</span>'}</span><button class="open" data-nav="${r.id}">⤢ Open</button><button class="open" data-a="rowmenu" data-row="${r.id}" aria-label="Row options">⋯</button></div></td>` : `<td>${cell(r, n, s)}</td>`).join('')}</tr>`).join('')
+  }</tbody></table></div><button class="addrow" data-a="addrow" data-db="${dbId}">＋ New row</button>`;
+}
+const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
+const cardProps = (r, sch, skip) => Object.entries(sch).filter(([n, s]) => s.type !== 'title' && !s.hidden && n !== skip && r.props?.[n] != null && r.props[n] !== '' && !(Array.isArray(r.props[n]) && !r.props[n].length)).slice(0, 4).map(([n, s]) => `<div class="cp">${fmt(r.props[n], s)}</div>`).join('');
+function boardHtml(dbId, rows, sch, view) {
+  const g = groupProp(sch, view); if (!g) return '<p class="hint">Add a select or status property to group this board.</p>' + tableHtml(dbId, rows, sch);
+  const s = sch[g]; const names = (s.options || []).map(o => o.name); for (const r of rows) {const v = r.props?.[g]; if (v && !names.includes(v)) names.push(v)}
+  const groups = [...names.map(n => [n, rows.filter(r => r.props?.[g] === n)]), ['', rows.filter(r => !r.props?.[g])]];
+  return `<div class="board">${groups.filter(([n, l]) => n || l.length).map(([n, l]) => `<div class="col" data-drop="${esc(n)}" data-db="${dbId}" data-g="${esc(g)}"><div class="colh">${n ? `<span class="tag ${optColor(s, n)}">${esc(n)}</span>` : `<span class="tag">No ${esc(g)}</span>`}<b>${l.length}</b></div>${l.map(r => `<div class="card" draggable="true" data-drag="${r.id}" data-nav="${r.id}"><div class="ctt">${esc(r.title || 'Untitled')}</div>${cardProps(r, sch, g)}</div>`).join('')}<button class="addrow" data-a="addrow" data-db="${dbId}" data-gp="${esc(g)}" data-gv="${esc(n)}">＋ New</button></div>`).join('')}</div>`;
+}
+const galPreview = r => {const p = page(r.id); if (p && p.cover) return `<div class="gi"><img src="${esc(p.cover)}" alt=""></div>`;
+  const lines = String(p?.content || '').split('\n').map(l => l.replace(/<[^>]+>/g, '').replace(/[*_`#>\[\]]/g, '').replace(/\(https?:[^)]*\)/g, '').replace(/^\s*([-•]|\d+\.)\s+/, '').trim()).filter(Boolean).slice(0, 8);
+  return `<div class="gi gp">${lines.length ? lines.map(l => `<div>${esc(l.slice(0, 90))}</div>`).join('') : ''}</div>`};
+const galleryHtml = (rows, sch) => `<div class="gal">${rows.map(r => `<div class="card" data-nav="${r.id}">${galPreview(r)}<div class="ctt">${cleanIcon(r.icon) ? esc(cleanIcon(r.icon)) + ' ' : ''}${esc(r.title || 'Untitled')}</div>${cardProps(r, sch)}</div>`).join('')}</div>`;
+const listHtml = (rows, sch) => `<div class="lst">${rows.map(r => `<div class="li" data-nav="${r.id}"><span>${esc(cleanIcon(r.icon) || '📄')}</span><span>${esc(r.title || 'Untitled')}</span><span class="lp">${Object.entries(sch).filter(([, s]) => /select|status/.test(s.type)).slice(0, 3).map(([n, s]) => fmt(r.props?.[n], s)).join('')}</span></div>`).join('')}</div>`;
+function tlHtml(dbId, rows, sch, st) {
+  const dp = Object.entries(sch).find(([, s]) => s.type === 'date')?.[0]; if (!dp) return '<p class="hint">Add a date property to see this timeline.</p>' + listHtml(rows, sch);
+  const D = x => {const m = String(x || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? new Date(+m[1], m[2] - 1, +m[3]) : null};
+  const span = r => {const v = r.props?.[dp]; if (!v) return null; const a = D(typeof v === 'object' ? v.start : v); if (!a) return null; const b = D(typeof v === 'object' ? v.end : null) || a; return [a, b < a ? a : b]};
+  const dated = rows.map(r => [r, span(r)]).filter(x => x[1]); const undated = rows.length - dated.length;
+  if (!dated.length) return `<p class="hint">No rows have a ${esc(dp)} yet.</p>` + listHtml(rows, sch);
+  const DAY = 864e5, W = 28;
+  let lo = new Date(Math.min(...dated.map(x => x[1][0]))), hi = new Date(Math.max(...dated.map(x => x[1][1])));
+  lo = new Date(lo.getFullYear(), lo.getMonth(), 1); hi = new Date(hi.getFullYear(), hi.getMonth() + 1, 0);
+  const n = Math.round((hi - lo) / DAY) + 1; const x = d => Math.round((d - lo) / DAY) * W;
+  let months = '', days = '';
+  for (let d = new Date(lo); d <= hi; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {const end = new Date(d.getFullYear(), d.getMonth() + 1, 0); months += `<div class="tm" style="left:${x(d)}px;width:${(Math.round((end - d) / DAY) + 1) * W}px">${d.toLocaleDateString('en-US', {month: 'long', year: 'numeric'})}</div>`}
+  const t = D(today());
+  for (let i = 0; i < n; i++) {const d = new Date(lo.getFullYear(), lo.getMonth(), lo.getDate() + i); days += `<div class="td${d.getDay() % 6 === 0 ? ' we' : ''}${t && +d === +t ? ' now' : ''}" style="left:${i * W}px">${d.getDate()}</div>`}
+  const bars = dated.sort((a, b) => a[1][0] - b[1][0]).map(([r, [a, b]], i) => `<div class="tb" data-nav="${r.id}" style="top:${i * 36 + 8}px;left:${x(a)}px;width:${Math.max(W, x(b) - x(a) + W)}px"><span>${cleanIcon(r.icon) ? esc(cleanIcon(r.icon)) + ' ' : ''}${esc(r.title || 'Untitled')}</span></div>`).join('');
+  const nowLine = t && t >= lo && t <= hi ? `<div class="tnow" style="left:${x(t) + W / 2}px"></div>` : '';
+  return `<div class="tl" data-tl="${dbId}"><div class="tlin" style="width:${n * W}px"><div class="tlh">${months}</div><div class="tld">${days}</div><div class="tlb" style="height:${dated.length * 36 + 16}px">${nowLine}${bars}</div></div></div>${undated ? `<p class="hint">${undated} without a ${esc(dp)}</p>` : ''}`;
+}
+function calHtml(dbId, rows, sch, st) {
+  const dp = Object.entries(sch).find(([, s]) => s.type === 'date')?.[0]; if (!dp) return '<p class="hint">Add a date property to see this calendar.</p>' + listHtml(rows, sch);
+  const ds = r => {const v = r.props?.[dp]; return v ? String(typeof v === 'object' ? v.start : v).slice(0, 10) : ''};
+  if (!st.month) {const t = today(); const fut = rows.map(ds).filter(d => d >= t).sort()[0]; st.month = (fut || t).slice(0, 7)}
+  const [y, mo] = st.month.split('-').map(Number); const first = new Date(y, mo - 1, 1); const start = (first.getDay() + 6) % 7; const days = new Date(y, mo, 0).getDate();
+  const by = {}; for (const r of rows) {const d = ds(r); if (d.startsWith(st.month)) (by[d] = by[d] || []).push(r)}
+  const t = today(); let cells = '';
+  for (let i = 0; i < start; i++) cells += '<div></div>';
+  for (let d = 1; d <= days; d++) {const k = `${st.month}-${String(d).padStart(2, '0')}`; cells += `<div class="${k === t ? 'today' : ''}"><div class="dn">${d}</div>${(by[k] || []).map(r => `<div class="ev" data-nav="${r.id}">${esc(r.title || 'Untitled')}</div>`).join('')}</div>`}
+  const undated = rows.filter(r => !ds(r)).length;
+  return `<div class="calh"><button class="btn" data-a="mon" data-db="${dbId}" data-d="-1">‹</button><b>${first.toLocaleDateString(undefined, {month: 'long', year: 'numeric'})}</b><button class="btn" data-a="mon" data-db="${dbId}" data-d="1">›</button><button class="btn" data-a="mon" data-db="${dbId}" data-d="0">Today</button><span class="hint">by ${esc(dp)}${undated ? ` · ${undated} without a date` : ''}</span></div><div class="scroll"><div class="cal" style="min-width:640px">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="dh">${d}</div>`).join('')}${cells}</div></div>`;
+}
+
+/* ---------- popover editors ---------- */
+const pop = $('#pop');
+function openPop(anchor, html) {
+  pop.onclick = null; pop.onclose = null; pop.innerHTML = html; pop.style.display = 'block';
+  const r = anchor.getBoundingClientRect(); const w = pop.offsetWidth, h = pop.offsetHeight;
+  pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + 'px';
+  pop.style.top = (r.bottom + h + 8 < innerHeight ? r.bottom + 4 : Math.max(8, r.top - h - 4)) + 'px';
+  setTimeout(() => pop.querySelector('input,textarea,select')?.focus(), 0);
+}
+const closePop = () => {if (pop.style.display === 'block') {pop.style.display = 'none'; pop.innerHTML = ''; pop.onclose?.(); pop.onclose = null}};
+function editProp(anchor, rowId, prop) {
+  const r = row(rowId); const m = dbMeta(r.db); const sch = m.sources[r.src | 0].schema; const s = sch[prop] || {type: 'title'};
+  const t = s.type; const cur = t === 'title' ? r.title : r.props?.[prop];
+  const set = v => t === 'title' ? saveRow(rowId, {title: v}) : saveRow(rowId, {props: {[prop]: v}});
+  if (t === 'checkbox') {set(!(cur === true || cur === '__YES__')); return}
+  if (t === 'select' || t === 'status' || t === 'multi_select') {
+    const multi = t === 'multi_select'; let sel = multi ? (Array.isArray(cur) ? cur.slice() : cur ? [cur] : []) : cur;
+    const draw = (q = '') => {
+      const opts = (dbMeta(r.db).sources[r.src | 0].schema[prop].options || []).map(o => o.name).filter(n => n.toLowerCase().includes(q.toLowerCase()));
+      pop.querySelector('.ol').innerHTML = opts.map(n => `<button class="opt${(multi ? sel.includes(n) : sel === n) ? ' sel' : ''}" data-o="${esc(n)}"><span class="tag ${optColor(s, n)}">${esc(n)}</span>${(multi ? sel.includes(n) : sel === n) ? ' ✓' : ''}</button>`).join('') + (q && !opts.includes(q) ? `<button class="opt" data-new="${esc(q)}">＋ Create <span class="tag">${esc(q)}</span></button>` : '') + (!multi && sel ? '<button class="opt" data-o="">✕ Clear</button>' : '');
+    };
+    openPop(anchor, `<input type="text" placeholder="Search or create an option" aria-label="Option"><div class="ol"></div>`);
+    const inp = pop.querySelector('input'); draw(); inp.oninput = () => draw(inp.value);
+    inp.onkeydown = e => {if (e.key === 'Enter') {const b = pop.querySelector('.opt'); b && b.click()}};
+    pop.querySelector('.ol').onclick = e => {
+      const b = e.target.closest('.opt'); if (!b) return; let n = b.dataset.o;
+      if (b.dataset.new != null) {n = b.dataset.new; saveDb(r.db, x => {const p = x.sources[r.src | 0].schema[prop]; p.options = [...(p.options || []), {name: n, color: ['blue', 'green', 'yellow', 'orange', 'pink', 'purple', 'red', 'brown', 'gray'][(p.options || []).length % 9]}]})}
+      if (multi) {sel = sel.includes(n) ? sel.filter(x => x !== n) : [...sel, n]; set(sel); inp.value = ''; draw()} else {set(n || null); closePop()}
+    };
+    return;
+  }
+  if (t === 'relation') {
+    const target = s.target && isDb(s.target) ? s.target : r.db; let sel = (Array.isArray(cur) ? cur : cur ? [cur] : []).map(x => idOf(x) || x);
+    const pool = () => {const mm = dbMeta(target); const out = []; mm.sources.forEach((x, i) => out.push(...rowsOf(target, i))); return out};
+    const draw = (q = '') => {
+      const ql = q.toLowerCase(); const list = pool().filter(x => !sel.includes(x.id) && (x.title || '').toLowerCase().includes(ql)).slice(0, 30);
+      pop.querySelector('.ol').innerHTML = (sel.length ? '<div class="ph">Linked</div>' + sel.map(id => `<button class="opt" data-rm="${id}">✕ ${esc(titleOf(id) || id)}</button>`).join('') : '') + '<div class="ph">Link a row from ' + esc(dbMeta(target).title) + '</div>' + list.map(x => `<button class="opt" data-add="${x.id}">${esc(x.title || 'Untitled')}</button>`).join('');
+    };
+    openPop(anchor, `<input type="text" placeholder="Search rows" aria-label="Search rows"><div class="ol"></div>`);
+    const inp = pop.querySelector('input'); draw(); inp.oninput = () => draw(inp.value);
+    pop.querySelector('.ol').onclick = e => {const b = e.target.closest('.opt'); if (!b) return; if (b.dataset.rm) sel = sel.filter(x => x !== b.dataset.rm); if (b.dataset.add) sel = [...sel, b.dataset.add]; set(sel); draw(inp.value)};
+    return;
+  }
+  if (t === 'date') {
+    const d = cur ? (typeof cur === 'object' ? cur : {start: cur}) : {};
+    openPop(anchor, `<div class="ph">Start</div><input type="date" id="pd1" value="${esc(String(d.start || '').slice(0, 10))}"><div class="ph">End (optional)</div><input type="date" id="pd2" value="${esc(String(d.end || '').slice(0, 10))}"><div style="display:flex;gap:6px;margin-top:8px"><button class="btn pri" id="pok">Save</button><button class="btn" id="pclr">Clear</button></div>`);
+    pop.querySelector('#pok').onclick = () => {const a = pop.querySelector('#pd1').value, b = pop.querySelector('#pd2').value; set(a ? (b ? {start: a, end: b} : {start: a}) : null); closePop()};
+    pop.querySelector('#pclr').onclick = () => {set(null); closePop()};
+    return;
+  }
+  const isNum = t === 'number', isPeople = t === 'person' || t === 'people';
+  const val = isPeople ? (Array.isArray(cur) ? cur.map(userName).join(', ') : cur || '') : cur ?? '';
+  openPop(anchor, isNum ? `<input type="number" step="any" value="${esc(val)}" aria-label="${esc(prop)}">` : `<textarea rows="3" aria-label="${esc(prop)}">${esc(val)}</textarea>${isPeople ? '<div class="hint">Names, separated by commas</div>' : '<div class="hint">Enter to save · Shift+Enter for a new line</div>'}`);
+  const inp = pop.querySelector('input,textarea'); let done = false;
+  const commit = () => {if (done) return; done = true; let v = inp.value; if (isNum) v = v === '' ? null : Number(v); else if (isPeople) v = v.split(',').map(x => x.trim()).filter(Boolean); else v = v.trim(); const same = JSON.stringify(v) === JSON.stringify(isPeople ? (Array.isArray(cur) ? cur.map(userName) : []) : (cur ?? (isNum ? null : ''))); if (!same) set(v)};
+  inp.onkeydown = e => {if (e.key === 'Enter' && !e.shiftKey) {e.preventDefault(); commit(); closePop()} if (e.key === 'Escape') {done = true; closePop()}};
+  pop.onclose = commit;
+}
+
+/* ---------- page actions ---------- */
+function newPage(parent, parentType = 'page', space) {
+  const id = newId(); if (!parent) S.loc.set(id, space && space !== 'Private' ? 'shared' : 'mine');
+  savePage(id, {title: '', parent: parent || null, parentType: parent ? parentType : null, content: '', icon: '', deleted: false, ...(parent ? {} : {space: space || 'Private'})});
+  if (parent) {S.open.add(parent); LS.set('open', [...S.open])}
+  go(id); setTimeout(() => $('#ttl')?.focus(), 120);
+}
+function newRow(dbId, extra = {}) {
+  const st = vsOf(dbId); const id = newId(); saveRow(id, {db: dbId, src: st.src, title: '', props: extra}); go(id); setTimeout(() => $('#ttl')?.focus(), 120);
+}
+function newDb(parent) {
+  const id = newId();
+  write('dbs', id, {title: 'New database', icon: '🗃️', parent, inline: false, deleted: false, sources: JSON.stringify([{name: 'Main', schema: {Name: {type: 'title'}, Status: {type: 'status', options: [{name: 'Not started', color: 'gray'}, {name: 'In progress', color: 'blue'}, {name: 'Done', color: 'green'}]}, Owner: {type: 'person'}, Date: {type: 'date'}, Tags: {type: 'multi_select', options: []}, Notes: {type: 'text'}}, views: [{name: 'Table', type: 'table'}, {name: 'Board', type: 'board', groupBy: 'Status'}, {name: 'Calendar', type: 'calendar'}]}])});
+  S.open.add(parent); LS.set('open', [...S.open]); go(id);
+}
+function startEdit(id) {
+  if (E.id) flushSave(); E.id = null; E.el = null;
+  const p = page(id) || {}; S.editing = {id, text: p.content || ''}; hot();
+  const b = $('#body'); $('#kids').innerHTML = '';
+  b.innerHTML = `<div class="hint" style="margin-bottom:8px">Markdown: <code>## Heading</code>, <code>- list</code>, <code>- [ ] to-do</code>, <code>**bold**</code>, <code>&lt;page url="…"&gt;Title&lt;/page&gt;</code> links a page, <code>&lt;callout icon="💡"&gt;…&lt;/callout&gt;</code>, <code>&lt;details&gt;&lt;summary&gt;Toggle&lt;/summary&gt;…&lt;/details&gt;</code>. ⌘S saves.</div>
+  <div class="editor"><textarea id="ed" spellcheck="true" aria-label="Page content">${esc(S.editing.text)}</textarea><div class="pvw" id="pvw"></div></div>
+  <div class="bar" style="margin-top:10px"><button class="btn pri" data-a="save" data-id="${id}">Save</button><button class="btn" data-a="cancel">Cancel</button><button class="btn" data-a="linkpage">Insert page link</button></div>`;
+  const ed = $('#ed'), pv = $('#pvw'); let tm;
+  const upd = () => {S.editing.text = ed.value; hot(); clearTimeout(tm); tm = setTimeout(() => renderContent(pv, ed.value), 250)};
+  ed.addEventListener('input', upd); ed.addEventListener('keydown', e => {if ((e.metaKey || e.ctrlKey) && e.key === 's') {e.preventDefault(); saveEdit()}});
+  renderContent(pv, ed.value); ed.focus();
+}
+function saveEdit() {const e = S.editing; if (!e) return; S.editing = null; hot(); savePage(e.id, {content: e.text}, true); toast('Saved'); render()}
+function hot() {window.claude?.hot?.snapshot?.(() => ({editing: S.editing}))}
+function pickPage(anchor, label, cb, filter) {
+  openPop(anchor, `<div class="ph">${esc(label)}</div><input type="text" placeholder="Search pages" aria-label="Search pages"><div class="ol"></div>`);
+  const inp = pop.querySelector('input'); const draw = () => {const q = inp.value.toLowerCase(); pop.querySelector('.ol').innerHTML = allIds().filter(id => !isRow(id) && !gone(id) && (!filter || filter(id)) && titleOf(id).toLowerCase().includes(q)).slice(0, 40).map(id => `<button class="opt" data-p="${id}">${esc(iconOf(id))} ${esc(titleOf(id))}</button>`).join('') + (label.startsWith('Move') ? '<button class="opt" data-p="">⬆ Top level</button>' : '')};
+  draw(); inp.oninput = draw; pop.querySelector('.ol').onclick = e => {const b = e.target.closest('.opt'); if (b) {closePop(); cb(b.dataset.p)}};
+}
+function iconPick(anchor, id) {
+  const E = '📄 📁 🏠 🧠 🚀 💡 📈 💰 💼 🤝 🎯 📅 📞 🗃️ ✨ 🔥 ⭐ ✅ 📌 🧭 🌍 🏡 🎉 🥨 🇪🇺 💸 📗 🛠 🤖 🔒 📣 👋 🧪 🌱 🏆'.split(' ');
+  openPop(anchor, `<div class="ph">Pick an icon or type any emoji</div><div style="display:flex;flex-wrap:wrap;gap:2px">${E.map(e => `<button class="opt" style="width:auto" data-e="${e}">${e}</button>`).join('')}</div><input type="text" placeholder="Or paste an emoji" maxlength="8" aria-label="Emoji">`);
+  const set = e => {const k = kindOf(id); if (k === 'db') saveDb(id, x => x.icon = e); else if (k === 'row') saveRow(id, {icon: e}); else savePage(id, {icon: e}); closePop()};
+  pop.onclick = e => {const b = e.target.closest('[data-e]'); if (b) set(b.dataset.e)};
+  pop.querySelector('input').onkeydown = e => {if (e.key === 'Enter' && e.target.value.trim()) set(e.target.value.trim())};
+  const prevClose = pop.onclose; pop.onclose = () => {pop.onclick = null; prevClose?.()};
+}
+function delItem(id) {
+  const k = kindOf(id);
+  if (k === 'db') saveDb(id, x => x.deleted = true); else if (k === 'row') saveRow(id, {deleted: true}); else savePage(id, {deleted: true});
+  toast('Moved to Trash · open Trash in the sidebar to restore'); go(parentOf(id) || '');
+}
+function restore(id) {const k = kindOf(id); if (k === 'db') saveDb(id, x => x.deleted = false); else if (k === 'row') saveRow(id, {deleted: false}); else savePage(id, {deleted: false}); toast('Restored')}
+function moveItem(anchor, id) {
+  pickPage(anchor, 'Move "' + titleOf(id) + '" to…', p => {
+    if (p === id) return; let x = p, n = 0; while (x && n++ < 30) {if (x === id) {toast('Cannot move a page inside itself'); return} x = parentOf(x)}
+    if (isDb(id)) saveDb(id, d => d.parent = p || null); else savePage(id, {parent: p || null, parentType: p ? (isDb(p) ? 'database' : 'page') : null});
+    toast('Moved');
+  }, x => !isDb(x));
+}
+function history(anchor, id) {
+  const h = parseJ(S.ovPages.get(id)?.prev, []);
+  openPop(anchor, `<div class="ph">Earlier versions (newest first)</div>${h.map((v, i) => `<button class="opt" data-i="${i}">⟲ ${v.at ? new Date(v.at).toLocaleString() : 'Imported version'} · ${esc((v.content || '').length)} chars</button>`).join('')}`);
+  pop.onclick = e => {const b = e.target.closest('[data-i]'); if (!b) return; const v = h[+b.dataset.i]; savePage(id, {content: v.content}, true); closePop(); pop.onclick = null; toast('Version restored')};
+}
+function addProp(anchor, dbId) {
+  const st = vsOf(dbId);
+  openPop(anchor, `<div class="ph">New property</div><input type="text" id="np" placeholder="Name" aria-label="Property name"><select id="nt" aria-label="Type" style="margin-top:6px">${['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'checkbox', 'url', 'email', 'phone_number', 'relation'].map(t => `<option>${t}</option>`).join('')}</select><button class="btn pri" id="nok" style="margin-top:8px;width:100%">Add</button>`);
+  pop.querySelector('#nok').onclick = () => {const n = pop.querySelector('#np').value.trim(), t = pop.querySelector('#nt').value; if (!n) return; saveDb(dbId, x => {x.sources[st.src].schema[n] = {type: t, options: /select|status/.test(t) ? [] : undefined}}); closePop()};
+}
+function addView(anchor, dbId) {
+  const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema;
+  openPop(anchor, `<div class="ph">New view</div><input type="text" id="vn" placeholder="View name" aria-label="View name"><select id="vt" aria-label="Layout" style="margin-top:6px">${['table', 'board', 'list', 'gallery', 'calendar'].map(t => `<option>${t}</option>`).join('')}</select><select id="vg" aria-label="Group by" style="margin-top:6px"><option value="">Group by (boards)</option>${Object.entries(sch).filter(([, s]) => /select|status/.test(s.type)).map(([n]) => `<option>${esc(n)}</option>`).join('')}</select><button class="btn pri" id="vok" style="margin-top:8px;width:100%">Add view</button>`);
+  pop.querySelector('#vok').onclick = () => {const t = pop.querySelector('#vt').value; const nv = {name: pop.querySelector('#vn').value.trim() || t[0].toUpperCase() + t.slice(1), type: t, groupBy: pop.querySelector('#vg').value || null}; saveDb(dbId, x => {const s = x.sources[st.src]; s.views = [...(s.views && s.views.length ? s.views : [{name: 'Table', type: 'table'}]), nv]; st.v = s.views.length - 1}); closePop()};
+}
+
+/* ---------- search ---------- */
+function searchAll(q, n = 40) {
+  q = q.trim().toLowerCase(); if (!q) return S.recent.filter(id => kindOf(id) && !gone(id)).map(id => ({id, sub: 'Recently visited'}));
+  const out = [];
+  for (const id of allIds()) {if (gone(id)) continue; const t = titleOf(id).toLowerCase(); const c = isDb(id) ? '' : (page(id)?.content || '').toLowerCase(); const ti = t.indexOf(q); const ci = c.indexOf(q); if (ti >= 0 || ci >= 0) out.push({id, s: ti >= 0 ? (ti === 0 ? 0 : 1) : 2, sub: ci >= 0 && ti < 0 ? '…' + (page(id).content.slice(Math.max(0, ci - 40), ci + 80).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ')) + '…' : pathOf(id)})}
+  for (const id of new Set([...S.seedRows.keys(), ...S.ovRows.keys()])) {const r = row(id); if (!r || gone(id)) continue; const t = (r.title || '').toLowerCase(); if (t.includes(q) || JSON.stringify(r.props || {}).toLowerCase().includes(q)) out.push({id, s: t.startsWith(q) ? 1 : 3, sub: 'Row in ' + (dbMeta(r.db)?.title || '')})}
+  return out.sort((a, b) => a.s - b.s).slice(0, n);
+}
+const pathOf = id => {const c = []; let x = parentOf(id), n = 0; while (x && kindOf(x) && n++ < 6) {c.unshift(titleOf(x)); x = parentOf(x)} return c.join(' / ')};
+function openSearch() {
+  const ov = $('#ov'); ov.style.display = 'flex';
+  ov.innerHTML = `<div class="dlg" role="dialog" aria-label="Search"><input class="q" placeholder="Search pages, databases and rows…" aria-label="Search"><div class="res"></div></div>`;
+  const q = ov.querySelector('.q'), res = ov.querySelector('.res'); let sel = 0, list = [];
+  const draw = () => {list = searchAll(q.value); sel = Math.min(sel, Math.max(0, list.length - 1)); res.innerHTML = list.map((r, i) => `<div class="r${i === sel ? ' sel' : ''}" data-nav="${r.id}"><span>${esc(iconOf(r.id))}</span><div><b>${esc(titleOf(r.id))}</b><small>${esc(r.sub || '')}</small></div></div>`).join('') || '<p class="hint" style="padding:12px">No matches</p>'};
+  q.oninput = () => {sel = 0; draw()}; q.onkeydown = e => {if (e.key === 'ArrowDown') {sel++; draw(); e.preventDefault()} if (e.key === 'ArrowUp') {sel = Math.max(0, sel - 1); draw(); e.preventDefault()} if (e.key === 'Enter' && list[sel]) {closeOv(); go(list[sel].id)} if (e.key === 'Escape') closeOv()};
+  draw(); q.focus();
+}
+const closeOv = () => {const o = $('#ov'); o.style.display = 'none'; o.innerHTML = ''};
+
+/* ---------- Ask Claude ---------- */
+let aiAbort = null;
+function plain(id, max = 14000) {
+  const k = kindOf(id); if (!k) return null;
+  if (k === 'db') {const m = dbMeta(id); return {title: m.title, kind: 'database', sources: m.sources.map((s, i) => ({name: s.name, properties: Object.fromEntries(Object.entries(s.schema || {}).map(([n, x]) => [n, x.type + (x.options ? ': ' + x.options.map(o => o.name).join('|') : '')])), rows: rowsOf(id, i).slice(0, 120).map(r => ({id: r.id, title: r.title, ...r.props}))}))}}
+  const r = k === 'row' ? row(id) : null; const p = page(id) || {};
+  return {id, title: titleOf(id), kind: k, path: pathOf(id), properties: r ? r.props : undefined, content: (p.content || '').slice(0, max), children: childrenOf(id).map(c => ({id: c, title: titleOf(c)}))};
+}
+async function ask() {
+  const q = $('#aiQ').value.trim(); if (!q) return;
+  const mode = document.querySelector('#aiF input[name=m]:checked').value; const log = $('#aiLog');
+  const me = document.createElement('div'); me.className = 'msg me'; me.textContent = q; log.append(me);
+  const out = document.createElement('div'); out.className = 'msg'; out.textContent = 'Thinking…'; log.append(out); log.scrollTop = log.scrollHeight; $('#aiQ').value = '';
+  let sample; try {sample = await window.claude?.use?.('sample')} catch {}
+  if (!sample) {out.textContent = 'The AI feature is off. Open Settings (click your name) to see how to turn it on.'; return}
+  aiAbort?.abort(); aiAbort = new AbortController();
+  const cur = S.cur && kindOf(S.cur) ? S.cur : null;
+  try {
+    if (mode === 'edit') {
+      if (!cur || kindOf(cur) === 'db') {out.textContent = 'Open a page first, then choose "Edit this page".'; return}
+      const p = page(cur) || {};
+      const res = await sample.json(`You edit pages of a team wiki. Pages are written in extended Markdown (markdown plus tags like <page url="…">Title</page>, <database …>, <callout icon="…">, <columns><column>, <details><summary>, <span color="…">). Keep every existing <page>/<database>/<mention-*> tag and fact unless the request says to remove it. Return JSON {"content": "<the complete new page content>", "summary": "<one sentence on what changed>"}.\n\nPage title: ${titleOf(cur)}\nRequest: ${q}\n\nCurrent content:\n${p.content || ''}`, {signal: aiAbort.signal, modelTier: 'default'});
+      if (!res || typeof res.content !== 'string') {out.textContent = 'Claude did not return a page. Try rephrasing.'; return}
+      out.textContent = '✎ ' + (res.summary || 'Proposed edit'); const pv = document.createElement('div'); pv.style.cssText = 'border:1px dashed var(--line);border-radius:8px;padding:10px;margin:8px 0;max-height:260px;overflow:auto;white-space:normal'; out.append(pv); renderContent(pv, res.content);
+      const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = '<button class="btn pri">Apply to page</button><button class="btn">Discard</button>'; out.append(bar);
+      const [ap, dc] = bar.querySelectorAll('button');
+      ap.onclick = () => {savePage(cur, {content: res.content}, true); bar.innerHTML = '<span class="hint">Applied · History can undo it</span>'; render()};
+      dc.onclick = () => {bar.innerHTML = '<span class="hint">Discarded</span>'};
+      return;
+    }
+    const ctx = cur ? JSON.stringify(plain(cur)) : 'The person is on the home page.';
+    const r = await sample(`You answer questions about this team's internal workspace (a wiki of pages and databases). Use the tools to search and read pages; cite page titles you used. Be concise and factual; say when something is not in the workspace.\n\nCurrent page: ${ctx}\n\nQuestion: ${q}`, {
+      signal: aiAbort.signal, modelTier: 'default', cache: false,
+      onText: ({text}) => {out.textContent = text; log.scrollTop = log.scrollHeight},
+      tools: [
+        {name: 'search_workspace', description: 'Find pages, databases and database rows by words in their title or content. Returns up to 12 {id,title,where}.', inputSchema: {type: 'object', properties: {query: {type: 'string'}}, required: ['query']}, execute: ({query}) => searchAll(query, 12).map(r => ({id: r.id, title: titleOf(r.id), where: r.sub}))},
+        {name: 'read_page', description: 'Read a page, row or database by id: title, properties, content (extended markdown), children; databases return schema and rows.', inputSchema: {type: 'object', properties: {id: {type: 'string'}}, required: ['id']}, execute: ({id}) => plain(idOf(id) || id) || {error: 'not found'}}
+      ]
+    });
+    out.textContent = r.text || out.textContent;
+  } catch (e) {out.textContent = e?.code === 'not_granted' ? (e.message || 'Claude access was not granted.') : e?.code === 'rate_limited' ? 'Claude is busy — try again in a minute.' : 'Something went wrong: ' + (e?.message || e)}
+}
+
+/* ---------- block editor (pages are always editable, Notion-style) ----------
+   A page's content is Notion-flavoured Markdown, one block per line. It is split into blocks; text blocks
+   (paragraphs, headings, lists, to-dos, quotes, callouts, code) are edited in place, every other block
+   (toggles, columns, tables, images, embeds…) keeps its exact source and is edited as source.
+   A block that was not touched is saved back byte for byte. */
+const BLOCK_TAGS = new Set('callout columns column toggle details summary table thead tbody tr td th colgroup col ul ol li p h1 h2 h3 h4 h5 h6 synced_block synced_block_reference page database image file pdf video audio embed bookmark link_preview meeting-notes transcript unknown table_of_contents empty-block equation blockquote'.split(' '));
+const TEXT_T = new Set(['p', 'h1', 'h2', 'h3', 'bul', 'num', 'todo', 'quote', 'callout', 'code', 'toggle']);
+const E = {id: null, blocks: [], el: null, saveT: 0, last: '', histAt: 0};
+function parseBlocks(md) {
+  const L = String(md || '').split('\n'); const out = []; let gap = 0;
+  const push = (b, lines) => {b.raw = lines.join('\n'); b.gap = gap; gap = 0; out.push(b)};
+  for (let i = 0; i < L.length; i++) {
+    const line = L[i]; const lead = (line.match(/^[\t ]*/) || [''])[0]; const ind = (lead.match(/\t/g) || []).length + Math.floor((lead.match(/ /g) || []).length / 2); let s = line.slice(lead.length);
+    if (!s.trim()) {gap++; continue}
+    let color = null; const cm = s.match(/\s*\{color="([a-z_]+)"\}\s*$/); if (cm) {color = cm[1]; s = s.slice(0, cm.index)}
+    if (/^```/.test(s)) {const st = i; let j = i + 1; while (j < L.length && !/^\s*```/.test(L[j])) j++; const body = L.slice(i + 1, j).map(x => x.slice(ind)).join('\n'); push({t: 'code', ind, lang: s.slice(3).trim(), text: body}, L.slice(st, Math.min(j, L.length - 1) + 1)); i = j; continue}
+    const tm = s.match(/^<([a-z][\w-]*)/i);
+    if (tm && BLOCK_TAGS.has(tm[1].toLowerCase())) {
+      const tag = tm[1].toLowerCase(); const st = i;
+      const opens = x => (x.match(new RegExp('<' + tag + '(?=[\\s>/])[^>]*?(?<!/)>', 'g')) || []).length;
+      const closes = x => (x.match(new RegExp('</' + tag + '>', 'g')) || []).length;
+      let depth = opens(s) - closes(s); let j = i;
+      while (depth > 0 && j + 1 < L.length) {j++; depth += opens(L[j]) - closes(L[j])}
+      const lines = L.slice(st, j + 1); i = j;
+      if (lines.length === 1) {
+        if (/^<(p|empty-block)\s*\/>$/.test(s)) {push({t: 'p', ind, text: ''}, lines); continue}
+        const pm = s.match(/^<page\s+url="([^"]*)"[^>]*>([\s\S]*?)<\/page>$/) || s.match(/^<page\s+url="([^"]*)"[^>]*\/>$/);
+        if (pm) {push({t: 'page', ind, pid: idOf(pm[1]), label: pm[2] || ''}, lines); continue}
+      }
+      const inner = lines.slice(1, -1).map(x => x.replace(/^\t+/, '')); const am = s.match(/\bcolor="([a-z_]+)"/); const ic = s.match(/\bicon="([^"]*)"/);
+      const simple = inner.length >= 1 && inner.every(x => !/^\s*<\/?([a-z][\w-]*)/i.test(x) || !BLOCK_TAGS.has((x.match(/^\s*<\/?([a-z][\w-]*)/i) || [])[1]?.toLowerCase())) && inner.every(x => !/^\s*([-*+] |\d+\. |#|>|```|\|)/.test(x));
+      if (tag === 'toggle' && lines.length > 2) {const inner2 = lines.slice(1, -1); const k = inner2.findIndex(x => x.trim()); const hd = s.match(/\bheading="(h[1-3])"/); const tb = {t: 'toggle', ind, text: k >= 0 ? inner2[k].trim() : '', head: hd ? hd[1] : null, color: am ? am[1] : null}; push(tb, lines); const kids = k >= 0 ? parseBlocks(inner2.slice(k + 1).join('\n')) : []; for (const c of kids) {c.ind = (c.ind || 0) + ind + 1; out.push(c)} tb.kids = kids; continue}
+      if (lines.length > 2 && simple && /^(p|h1|h2|h3)$/.test(tag)) {push({t: tag, ind, text: inner.filter(x => x.trim()).map(x => x.trim()).join('<br>'), color: am ? am[1] : color}, lines); continue}
+      if (lines.length > 2 && simple && tag === 'callout' && inner.filter(x => x.trim()).length === 1) {push({t: 'callout', ind, text: inner.find(x => x.trim()).trim(), icon: ic ? ic[1] : '💡', color: am ? am[1] : null}, lines); continue}
+      push({t: 'raw', ind}, lines); continue;
+    }
+    if (s.trim() === '$$') {const st = i; let j = i + 1; while (j < L.length && L[j].trim() !== '$$') j++; if (j < L.length) {push({t: 'raw', ind}, L.slice(st, j + 1)); i = j; continue}}
+    if (/^\|/.test(s)) {const st = i; while (i + 1 < L.length && /^\t*\|/.test(L[i + 1])) i++; push({t: 'raw', ind}, L.slice(st, i + 1)); continue}
+    let m;
+    if ((m = s.match(/^(#{1,6}) (.*)$/))) {push({t: 'h' + Math.min(3, m[1].length), ind, text: m[2], color}, [line]); continue}
+    if ((m = s.match(/^[-*+] \[([ xX])\] ?(.*)$/))) {push({t: 'todo', ind, text: m[2], checked: m[1] !== ' ', color}, [line]); continue}
+    if ((m = s.match(/^[-*+] (.*)$/))) {push({t: 'bul', ind, text: m[1], color}, [line]); continue}
+    if ((m = s.match(/^\d+[.)] (.*)$/))) {push({t: 'num', ind, text: m[1], color}, [line]); continue}
+    if ((m = s.match(/^> ?(.*)$/))) {push({t: 'quote', ind, text: m[1], color}, [line]); continue}
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(s.trim())) {push({t: 'hr', ind}, [line]); continue}
+    push({t: 'p', ind, text: s, color}, [line]);
+  }
+  return out;
+}
+function serBlock(b, shift = 0) {
+  const pre = '\n'.repeat(b.gap || 0);
+  if (!b.dirty && b.raw != null) return pre + b.raw;
+  const T = '\t'.repeat(Math.max(0, (b.ind || 0) - shift)), c = b.color ? ` {color="${b.color}"}` : '', tx = b.text || '';
+  switch (b.t) {
+    case 'p': return pre + T + (tx ? tx + c : '<empty-block/>');
+    case 'h1': case 'h2': case 'h3': return pre + T + '#'.repeat(+b.t[1]) + ' ' + tx + c;
+    case 'bul': return pre + T + '- ' + tx + c;
+    case 'num': return pre + T + '1. ' + tx + c;
+    case 'todo': return pre + T + `- [${b.checked ? 'x' : ' '}] ` + tx + c;
+    case 'quote': return pre + T + '> ' + tx + c;
+    case 'callout': return pre + T + `<callout icon="${(b.icon || '💡').replace(/"/g, '')}"${b.color ? ` color="${b.color}"` : ''}>\n${T}\t${tx}\n${T}</callout>`;
+    case 'code': return pre + T + '```' + (b.lang || '') + '\n' + tx.split('\n').map(x => T + x).join('\n') + '\n' + T + '```';
+    case 'hr': return pre + T + '---';
+    case 'page': return pre + T + `<page url="https://app.notion.com/p/${b.pid}">${esc(titleOf(b.pid) || b.label || 'Untitled')}</page>`;
+    default: return pre + (b.raw || '');
+  }
+}
+function serRange(a, z, shift) {
+  const out = [];
+  for (let i = a; i < z; i++) {
+    const b = E.blocks[i];
+    if (b.t === 'toggle') {
+      let j = i + 1; while (j < z && (E.blocks[j].ind || 0) > (b.ind || 0)) j++;
+      const scope = E.blocks.slice(i + 1, j);
+      const same = !b.dirty && b.raw != null && b.kids && scope.length === b.kids.length && scope.every((x, k) => x === b.kids[k] && !x.dirty);
+      if (same) out.push('\n'.repeat(b.gap || 0) + b.raw);
+      else {const T = '\t'.repeat(Math.max(0, (b.ind || 0) - shift)); out.push('\n'.repeat(b.gap || 0) + T + `<toggle${b.head ? ` heading="${b.head}"` : ''}${b.color ? ` color="${b.color}"` : ''}>\n` + T + (b.text || '') + (scope.length ? '\n' + serRange(i + 1, j, shift + 1) : '') + '\n' + T + '</toggle>')}
+      i = j - 1; continue;
+    }
+    out.push(serBlock(b, shift));
+  }
+  return out.join('\n');
+}
+const serialize = () => serRange(0, E.blocks.length, 0);
+function applyToggles() {const st = []; for (const b of E.blocks) {const d = b.ind || 0; while (st.length && d <= st[st.length - 1]) st.pop(); b.el?.classList.toggle('hid', st.length > 0); if (b.t === 'toggle' && !b.open) st.push(d)}}
+
+/* inline markdown <-> editable HTML. Anything that cannot be edited as text (mentions, dates, odd tags) becomes an
+   atomic chip that carries its exact source in data-raw, so it survives edits unchanged. */
+const chip = (raw, html, cls) => `<span class="chip ${cls || ''}" contenteditable="false" data-raw="${esc(raw)}">${html}</span>`;
+function inlineHtml(md) {
+  let s = String(md || '')
+    .replace(/<mention-(page|database)\s+url="([^"]*)"[^>]*?(?:\/>|>[\s\S]*?<\/mention-\1>)/g, (m, k, u) => {const id = idOf(u); return chip(m, id && kindOf(id) ? `<a data-nav="${id}">${esc(iconOf(id))} ${esc(titleOf(id))}</a>` : '📄 page', 'mp')})
+    .replace(/<mention-user\s+url="([^"]*)"[^>]*?(?:\/>|>([\s\S]*?)<\/mention-user>)/g, (m, u, t) => chip(m, '@' + esc(String(t || userName(u)).replace(/<[^>]+>/g, '')), 'mu'))
+    .replace(/<mention-date\s+([^>]*?)\/?>(?:<\/mention-date>)?/g, (m, a) => chip(m, esc('@' + attr(a, 'start') + (attr(a, 'end') ? ' → ' + attr(a, 'end') : '')), 'mdt'))
+    .replace(/<mention\s+url="([^"]*)"[^>]*?(?:\/>|>([\s\S]*?)<\/mention>)/g, (m, u, t) => {const id = idOf(u); return chip(m, id && kindOf(id) ? `<a data-nav="${id}">${esc(iconOf(id))} ${esc(titleOf(id))}</a>` : esc(String(t || 'link').replace(/<[^>]+>/g, '')), 'mp')})
+    .replace(MATH_RE, m => chip(m, `<span class="math">${texHtml(m.slice(1, -1))}</span>`, 'mth'))
+    .replace(/<date\s[^>]*?\/>/g, m => chip(m, esc('@' + attr(m, 'start') + (attr(m, 'end') ? ' → ' + attr(m, 'end') : '')), 'mdt'))
+    .replace(/<(unknown|link-preview)\s[^>]*?\/>/g, m => {const u = attr(m, 'url') || attr(m, 'source'); return chip(m, u.startsWith('https://') ? `<a href="${esc(u)}">🔗 ${esc(u.replace(/^https:\/\/(www\.)?/, '').slice(0, 40))}</a>` : '🔗', 'mp')})
+    .replace(/<span\s+color="([a-z_]+)"\s+discussion-urls="[^"]*"\s*>/g, (_, c) => `<span class="c-${c}">`).replace(/<span\s+discussion-urls="[^"]*"\s*>/g, '<span>')
+    .replace(/<span\s+color="([a-z_]+)"\s*>/g, (_, c) => `<span class="c-${c}">`)
+    .replace(/<span\s+underline="true"\s*>([\s\S]*?)<\/span>/g, '<u>$1</u>')
+    .replace(/<br\s*\/?>/g, '<br>');
+  const f = DOMPurify.sanitize(marked.parseInline(s), {RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: ['b', 'strong', 'i', 'em', 'u', 's', 'del', 'code', 'a', 'span', 'br', 'sup', 'sub'], ALLOWED_ATTR: ['href', 'class', 'contenteditable', 'data-raw', 'data-nav']});
+  for (const a of f.querySelectorAll('a[href]')) {const h = a.getAttribute('href'); const id = /notion\.(so|com)|^\/|^[0-9a-f-]{32,36}$/.test(h) ? idOf(h) : null; if (id && kindOf(id)) {a.dataset.nav = id; a.dataset.href = h} if (!/^https:\/\//.test(h) && !id) a.removeAttribute('href'); else if (!id) {a.target = '_blank'; a.rel = 'noopener'}}
+  const d = document.createElement('div'); d.append(f); return d.innerHTML;
+}
+const wrapMd = (m, s) => {const a = s.match(/^\s*/)[0], z = s.match(/\s*$/)[0]; const core = s.trim(); return core ? a + m + core + m + z : s};
+function domToMd(node) {
+  let out = '';
+  for (const n of node.childNodes) {
+    if (n.nodeType === 3) {out += n.nodeValue.replace(/ /g, ' ').replace(/</g, '&lt;'); continue}
+    if (n.nodeType !== 1) continue;
+    if (n.dataset && n.dataset.raw != null) {out += n.dataset.raw; continue}
+    const tag = n.tagName;
+    if (tag === 'BR') {out += '<br>'; continue}
+    const inner = domToMd(n);
+    switch (tag) {
+      case 'B': case 'STRONG': out += wrapMd('**', inner); break;
+      case 'I': case 'EM': out += wrapMd('*', inner); break;
+      case 'S': case 'DEL': case 'STRIKE': out += wrapMd('~~', inner); break;
+      case 'U': out += inner.trim() ? '<u>' + inner + '</u>' : inner; break;
+      case 'CODE': out += n.textContent ? '`' + n.textContent.replace(/`/g, '') + '`' : ''; break;
+      case 'A': {const h = n.dataset.href || n.getAttribute('href'); out += h && inner.trim() ? `[${inner}](${h})` : inner; break}
+      case 'SPAN': case 'FONT': {const c = [...n.classList].find(x => x.startsWith('c-')); out += c && inner.trim() ? `<span color="${c.slice(2)}">${inner}</span>` : inner; break}
+      case 'DIV': case 'P': out += (out && !out.endsWith('<br>') ? '<br>' : '') + inner; break;
+      default: out += inner;
+    }
+  }
+  return out;
+}
+/* caret helpers */
+const selRange = () => {const s = getSelection(); return s && s.rangeCount ? s.getRangeAt(0) : null};
+function caretOff(el) {const r = selRange(); if (!r || !el.contains(r.startContainer)) return -1; const x = document.createRange(); x.selectNodeContents(el); x.setEnd(r.startContainer, r.startOffset); return x.toString().length}
+function setCaret(el, off) {
+  el.focus(); const s = getSelection(); const r = document.createRange();
+  if (off == null || off < 0) {r.selectNodeContents(el); r.collapse(false)} else {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, left = off, done = false;
+    while ((n = w.nextNode())) {if (n.parentElement.closest('[contenteditable=false]')) continue; if (left <= n.length) {r.setStart(n, left); done = true; break} left -= n.length}
+    if (!done) {r.selectNodeContents(el); r.collapse(false)} else r.collapse(true);
+  }
+  s.removeAllRanges(); s.addRange(r);
+}
+const atStart = el => {const r = selRange(); return r && r.collapsed && caretOff(el) === 0};
+const atEnd = el => {const r = selRange(); if (!r || !r.collapsed) return false; const x = document.createRange(); x.selectNodeContents(el); x.setStart(r.endContainer, r.endOffset); return !x.toString().length && !x.cloneContents().querySelector('.chip,br:not(:last-child)')};
+const onFirstLine = el => {const r = selRange(); if (!r) return true; const a = r.getClientRects()[0] || r.startContainer.parentElement?.getBoundingClientRect?.(); const b = el.getBoundingClientRect(); return !a || a.top - b.top < 18};
+const onLastLine = el => {const r = selRange(); if (!r) return true; const rs = r.getClientRects(); const a = rs[rs.length - 1]; const b = el.getBoundingClientRect(); return !a || b.bottom - a.bottom < 18};
+
+const PH = {p: "Type '/' for commands", h1: 'Heading 1', h2: 'Heading 2', h3: 'Heading 3', bul: 'List', num: 'List', todo: 'To-do', quote: 'Empty quote', callout: 'Type something…', code: '', toggle: 'Toggle'};
+function blockEl(b) {
+  const el = document.createElement('div'); el.className = 'blk b-' + b.t + (b.color ? ' ' + colorCls(b.color) : '') + (b.t === 'todo' && b.checked ? ' done' : ''); el.style.setProperty('--ind', b.ind || 0); el.__b = b; b.el = el;
+  let h = `<div class="bh" contenteditable="false"><button class="bplus" data-e="plus" title="Click to add a block below" aria-label="Add block">＋</button><span class="bdrag" draggable="true" data-e="drag" title="Drag to move · click for options" role="button" aria-label="Block options">⋮⋮</span></div>`;
+  if (TEXT_T.has(b.t)) {
+    const pre = b.t === 'bul' ? `<span class="bm">${['•', '◦', '▪'][(b.ind || 0) % 3]}</span>` : b.t === 'num' ? '<span class="bm num"></span>' : b.t === 'todo' ? `<span class="bm"><button class="cbx${b.checked ? ' on' : ''}" data-e="check" aria-label="Done">${b.checked ? '✓' : ''}</button></span>` : b.t === 'toggle' ? `<span class="bm"><button class="tgl${b.open ? ' on' : ''}" data-e="tgl" aria-label="${b.open ? 'Collapse' : 'Expand'}">▶</button></span>` : b.t === 'callout' ? `<span class="bm cic"><button data-e="cicon" aria-label="Callout icon">${iconHtml(b.icon)}</button></span>` : '';
+    const body = b.t === 'code' ? `<pre><code class="tx" contenteditable="true" spellcheck="false">${esc(b.text || '')}</code></pre>` : `<div class="tx${/^h/.test(b.t) ? ' ' + b.t : b.head ? ' ' + b.head : ''}" contenteditable="true" spellcheck="true" data-ph="${esc(PH[b.t] || '')}">${inlineHtml(b.text)}</div>`;
+    h += `<div class="bc">${pre}${body}</div>`;
+  } else if (b.t === 'hr') h += '<div class="bc"><hr></div>';
+  else if (b.t === 'page') {const ok = b.pid && kindOf(b.pid); h += `<div class="bc"><div class="pl">${ok ? `<a data-nav="${b.pid}"><span class="li-ic">${esc(iconOf(b.pid))}</span><span class="li-t">${esc(titleOf(b.pid))}</span></a>` : `<span class="c-gray">📄 ${esc(String(b.label || 'Page not in this workspace').replace(/<[^>]+>/g, ''))}</span>`}</div></div>`}
+  else h += `<div class="bc"><div class="rawh"></div><button class="rawe" data-e="src" title="Edit this block's source">‹/› Edit</button></div>`;
+  h += '<button class="bcm" data-e="cm" hidden></button>';
+  el.innerHTML = h;
+  if (b.t === 'raw') renderContent(el.querySelector('.rawh'), b.raw);
+  return el;
+}
+function renumber() {applyToggles(); let n = [], prev = null; for (const b of E.blocks) {if (b.t === 'num') {const d = b.ind || 0; if (!prev || prev.t !== 'num' && !(prev.ind > d)) n[d] = 0; n.length = d + 1; n[d] = (n[d] || 0) + 1; const m = b.el?.querySelector('.bm.num'); if (m) m.textContent = n[d] + '.'} else if (!(b.ind > 0)) n = []; prev = b}}
+function mountEditor(host, id) {
+  const p = page(id) || {}; E.id = id; E.last = p.content || ''; E.blocks = parseBlocks(E.last); E.histAt = 0;
+  host.innerHTML = ''; const w = document.createElement('div'); w.className = 'ct edr'; host.append(w); E.el = w;
+  for (const b of E.blocks) w.append(blockEl(b));
+  const tail = document.createElement('div'); tail.className = 'etail'; tail.dataset.e = 'tail'; tail.title = 'Click to add a block'; w.append(tail);
+  renumber(); paintComments();
+}
+const bOf = el => el?.closest?.('.blk')?.__b;
+const txOf = b => b.el?.querySelector('.tx');
+function insertBlock(after, b, focus = true) {
+  const i = after ? E.blocks.indexOf(after) + 1 : E.blocks.length; E.blocks.splice(i, 0, b); b.dirty = true; b.gap = b.gap || 0;
+  const el = blockEl(b); const ref = E.blocks[i + 1]?.el || E.el.querySelector('.etail'); E.el.insertBefore(el, ref);
+  renumber(); changed(); if (focus && txOf(b)) setCaret(txOf(b), 0); return b;
+}
+function replaceBlock(b, caret) {const old = b.el; const off = caret === 'keep' && txOf(b) ? caretOff(txOf(b)) : caret; const el = blockEl(b); old.replaceWith(el); renumber(); if (caret != null && txOf(b)) setCaret(txOf(b), off); return el}
+function removeBlock(b) {const i = E.blocks.indexOf(b); if (i < 0) return; E.blocks.splice(i, 1); b.el?.remove(); renumber(); changed()}
+function readBlock(b) {const tx = txOf(b); if (!tx) return; const v = b.t === 'code' ? tx.innerText.replace(/\n$/, '') : domToMd(tx); if (v !== b.text) {b.text = v; b.dirty = true}}
+function changed() {
+  clearTimeout(E.saveT); E.saveT = setTimeout(flushSave, 700); setSaving('Saving…');
+}
+function flushSave() {
+  clearTimeout(E.saveT); if (!E.id) return; const c = serialize(); if (c === E.last) {setSaving(''); return}
+  const hist = Date.now() - E.histAt > 10 * 60e3; if (hist) E.histAt = Date.now();
+  E.last = c; Promise.resolve(savePage(E.id, {content: c}, hist)).then(() => setSaving('Saved'));
+}
+const setSaving = t => {const e = $('#edited'); if (e && t) e.textContent = t};
+addEventListener('pagehide', () => E.id && flushSave());
+
+/* ---- typing, keys and markdown shortcuts ---- */
+const SHORT = [[/^#\s$/, 'h1'], [/^##\s$/, 'h2'], [/^###\s$/, 'h3'], [/^[-*+]\s$/, 'bul'], [/^1[.)]\s$/, 'num'], [/^\[\]\s$/, 'todo'], [/^\[ \]\s$/, 'todo'], [/^>\s$/, 'toggle'], [/^"\s$/, 'quote']];
+function onInput(e) {
+  const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b) return;
+  if (b.t !== 'code') {
+    const t = tx.textContent.replace(/ /g, ' ');
+    if (b.t === 'p' || b.t === 'bul') for (const [re, nt] of SHORT) if (re.test(t.slice(0, caretOff(tx)))) {const rest = domToMd(tx).replace(/^\S+\s/, ''); if (nt === b.t) break; b.t = nt; b.text = rest; b.dirty = true; replaceBlock(b, 0); changed(); return}
+    if (b.t === 'p' && /^```$/.test(t)) {b.t = 'code'; b.text = ''; b.dirty = true; replaceBlock(b, 0); changed(); return}
+    if (b.t === 'p' && /^---$/.test(t)) {b.t = 'hr'; b.text = ''; b.dirty = true; replaceBlock(b); insertBlock(b, {t: 'p', ind: b.ind, text: ''}); changed(); return}
+    slashCheck(tx, b); mentionCheck(tx, b);
+  }
+  readBlock(b); changed();
+}
+function splitAtCaret(tx) {
+  const r = selRange(); r.deleteContents(); const x = document.createRange(); x.selectNodeContents(tx); x.setStart(r.startContainer, r.startOffset);
+  const d = document.createElement('div'); d.append(x.extractContents()); return domToMd(d);
+}
+function onKey(e) {
+  if (menu.open && menu.key(e)) return;
+  const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b) return;
+  const mod = e.metaKey || e.ctrlKey; const k = e.key;
+  if (mod && !e.shiftKey && 'biu'.includes(k.toLowerCase()) && k.length === 1) {e.preventDefault(); document.execCommand({b: 'bold', i: 'italic', u: 'underline'}[k.toLowerCase()]); readBlock(b); changed(); return}
+  if (mod && e.shiftKey && k.toLowerCase() === 's') {e.preventDefault(); document.execCommand('strikeThrough'); readBlock(b); changed(); return}
+  if (mod && k.toLowerCase() === 'e') {e.preventDefault(); fmtCode(b); return}
+  if (mod && k.toLowerCase() === 'k' && !selRange()?.collapsed) {e.preventDefault(); e.stopPropagation(); fmtLink(tx, b); return}
+  if (mod && k.toLowerCase() === 's') {e.preventDefault(); flushSave(); return}
+  if (b.t === 'code') {
+    if (k === 'Tab') {e.preventDefault(); document.execCommand('insertText', false, '  ')}
+    else if (k === 'Enter' && !e.shiftKey) {e.preventDefault(); if (atEnd(tx) && tx.textContent.endsWith('\n\n')) {tx.textContent = tx.textContent.replace(/\n+$/, ''); readBlock(b); insertBlock(b, {t: 'p', ind: b.ind, text: ''}); return} document.execCommand('insertText', false, '\n')}
+    else if (k === 'Backspace' && !tx.textContent && !(b.ind > 0)) {e.preventDefault(); b.t = 'p'; b.dirty = true; replaceBlock(b, 0); changed()}
+    return;
+  }
+  if (k === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    if (/^(bul|num|todo|quote|toggle)$/.test(b.t) && !tx.textContent.trim() && !tx.querySelector('.chip')) {if (b.ind > 0) b.ind--; else b.t = 'p'; b.dirty = true; replaceBlock(b, 0); changed(); return}
+    const tail = splitAtCaret(tx); readBlock(b); b.dirty = true;
+    if (b.t === 'toggle') {let nb; if (b.open) nb = insertBlock(b, {t: 'p', ind: (b.ind || 0) + 1, text: tail}); else {let i = E.blocks.indexOf(b), j = i; while (E.blocks[j + 1] && (E.blocks[j + 1].ind || 0) > (b.ind || 0)) j++; nb = insertBlock(E.blocks[j], {t: 'toggle', ind: b.ind, text: tail})} setCaret(txOf(nb), 0); return}
+    const nt = /^(bul|num|todo)$/.test(b.t) ? b.t : 'p';
+    if (b.t !== 'p' && /^h/.test(b.t) === false && b.t !== nt && b.t !== 'quote' && b.t !== 'callout') {}
+    const nb = insertBlock(b, {t: nt, ind: b.ind, text: tail}); if (!tail && tx.textContent === '' && b.t === 'p') {}
+    setCaret(txOf(nb), 0); return;
+  }
+  if (k === 'Enter' && e.shiftKey) {e.preventDefault(); document.execCommand('insertLineBreak'); readBlock(b); changed(); return}
+  if (k === 'Backspace' && atStart(tx)) {
+    e.preventDefault();
+    if (b.t !== 'p') {b.t = 'p'; b.dirty = true; replaceBlock(b, 0); changed(); return}
+    if (b.ind > 0) {b.ind--; b.dirty = true; replaceBlock(b, 0); changed(); return}
+    const i = E.blocks.indexOf(b); const prev = E.blocks[i - 1]; if (!prev) return;
+    const ptx = txOf(prev);
+    if (ptx && prev.t !== 'code') {const at = ptx.textContent.length; readBlock(b); prev.text = (prev.text || '') + (b.text || ''); prev.dirty = true; removeBlock(b); replaceBlock(prev); setCaret(txOf(prev), at); changed(); return}
+    if (!tx.textContent && !tx.querySelector('.chip')) {removeBlock(b); focusNear(i - 1, -1, true); return}
+    selectBlock(prev); return;
+  }
+  if (k === 'Delete' && atEnd(tx)) {const i = E.blocks.indexOf(b); const nx = E.blocks[i + 1]; if (nx && txOf(nx) && nx.t !== 'code') {e.preventDefault(); const at = tx.textContent.length; readBlock(b); readBlock(nx); b.text = (b.text || '') + (nx.text || ''); b.dirty = true; removeBlock(nx); replaceBlock(b); setCaret(txOf(b), at); changed()} return}
+  if (k === 'Tab') {e.preventDefault(); const i = E.blocks.indexOf(b); const prev = E.blocks[i - 1]; readBlock(b); if (e.shiftKey) {if (!(b.ind > 0)) return; b.ind--} else {if (!prev || (b.ind || 0) > (prev.ind || 0)) return; b.ind = (b.ind || 0) + 1} b.dirty = true; replaceBlock(b, 'keep'); changed(); return}
+  if (k === 'ArrowUp' && onFirstLine(tx)) {const i = E.blocks.indexOf(b); if (focusNear(i - 1, -1)) e.preventDefault(); return}
+  if (k === 'ArrowDown' && onLastLine(tx)) {const i = E.blocks.indexOf(b); if (focusNear(i + 1, 1, false, true)) e.preventDefault(); return}
+}
+function focusNear(i, dir, end = true, start = false) {for (let j = i; j >= 0 && j < E.blocks.length; j += dir) {const t = txOf(E.blocks[j]); if (t) {setCaret(t, start ? 0 : end ? null : 0); return true}} return false}
+function selectBlock(b) {b.el.classList.add('picked'); b.el.scrollIntoView({block: 'nearest'}); setTimeout(() => b.el?.classList.remove('picked'), 900)}
+function onPaste(e) {
+  const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b) return;
+  const text = e.clipboardData.getData('text/plain'); if (text == null) return; e.preventDefault();
+  if (b.t === 'code' || !text.includes('\n')) {document.execCommand('insertText', false, b.t === 'code' ? text : text.replace(/\n/g, ' ')); readBlock(b); changed(); return}
+  const nb = parseBlocks(text); if (!nb.length) return; const first = nb.shift();
+  if (TEXT_T.has(first.t) && first.t !== 'code') document.execCommand('insertText', false, ''), (() => {const tail = splitAtCaret(tx); readBlock(b); b.text = (b.text || '') + (first.text || ''); b.dirty = true; replaceBlock(b); let at = b; for (const x of nb) at = insertBlock(at, {...x, ind: (x.ind || 0) + (b.ind || 0)}, false); if (tail) at = insertBlock(at, {t: 'p', ind: b.ind, text: tail}, false); if (txOf(at)) setCaret(txOf(at), null)})();
+  else {let at = b; for (const x of [first, ...nb]) at = insertBlock(at, x, false)}
+  changed();
+}
+function fmtCode(b) {const r = selRange(); if (!r || r.collapsed) return; const c = document.createElement('code'); c.textContent = r.toString(); r.deleteContents(); r.insertNode(c); readBlock(b); changed()}
+function fmtLink(tx, b) {
+  const r = selRange(); if (!r || r.collapsed) return; const saved = r.cloneRange();
+  openPop(r, `<div class="ph">Link to a web page or a workspace page</div><input type="text" placeholder="https://… or search pages" aria-label="Link"><div class="ol"></div>`);
+  const inp = pop.querySelector('input'); const draw = () => {const q = inp.value.trim(); pop.querySelector('.ol').innerHTML = /^https:\/\//.test(q) ? `<button class="opt" data-u="${esc(q)}">🔗 Link to ${esc(q.slice(0, 50))}</button>` : searchAll(q, 8).map(x => `<button class="opt" data-p="${x.id}">${esc(iconOf(x.id))} ${esc(titleOf(x.id))}</button>`).join('')};
+  draw(); inp.oninput = draw;
+  const apply = href => {closePop(); const s = getSelection(); s.removeAllRanges(); s.addRange(saved); document.execCommand('createLink', false, href); readBlock(b); replaceBlock(b); changed()};
+  inp.onkeydown = e => {if (e.key === 'Enter') {e.preventDefault(); const f = pop.querySelector('.opt'); f && f.click()}};
+  pop.querySelector('.ol').onclick = e => {const o = e.target.closest('.opt'); if (!o) return; apply(o.dataset.u || 'https://app.notion.com/p/' + o.dataset.p)};
+}
+
+/* ---- slash and @ menus ---- */
+const menu = {open: false, items: [], sel: 0, start: 0, tx: null, b: null, kind: '',
+  key(e) {if (e.key === 'ArrowDown') {this.sel = (this.sel + 1) % Math.max(1, this.items.length); this.draw(); e.preventDefault(); return true} if (e.key === 'ArrowUp') {this.sel = (this.sel - 1 + this.items.length) % Math.max(1, this.items.length); this.draw(); e.preventDefault(); return true} if (e.key === 'Enter' || e.key === 'Tab') {if (this.items[this.sel]) {e.preventDefault(); this.pick(this.items[this.sel]); return true}} if (e.key === 'Escape') {this.close(); e.preventDefault(); return true} return false},
+  close() {if (!this.open) return; this.open = false; $('#smenu').style.display = 'none'},
+  draw() {const m = $('#smenu'); if (!this.items.length) {m.innerHTML = '<div class="ph">No results</div>'; return} let g = ''; m.innerHTML = this.items.map((it, i) => (it.g !== g ? `<div class="ph">${esc(g = it.g)}</div>` : '') + `<button class="opt${i === this.sel ? ' sel' : ''}" data-i="${i}"><span class="si">${esc(it.ic)}</span><span><b>${esc(it.n)}</b>${it.d ? `<small>${esc(it.d)}</small>` : ''}</span></button>`).join(''); m.querySelector('.sel')?.scrollIntoView({block: 'nearest'})},
+  show(tx, b, kind, start) {this.open = true; this.tx = tx; this.b = b; this.kind = kind; this.start = start; this.sel = 0; const m = $('#smenu'); m.style.display = 'block'; const r = selRange(); const rc = (r && r.getClientRects()[0]) || tx.getBoundingClientRect(); m.style.left = Math.max(8, Math.min(innerWidth - 330, rc.left)) + 'px'; m.style.top = (rc.bottom + 320 < innerHeight ? rc.bottom + 6 : Math.max(8, rc.top - 326)) + 'px'},
+  query() {const t = this.tx.textContent.replace(/ /g, ' '); const c = caretOff(this.tx); return c < this.start ? null : t.slice(this.start, c)},
+  stripQuery() {const c = caretOff(this.tx); const r = document.createRange(); const w = document.createTreeWalker(this.tx, NodeFilter.SHOW_TEXT); let n, pos = 0, s = null, en = null; while ((n = w.nextNode())) {const L = n.length; if (!s && this.start - 1 <= pos + L) s = [n, this.start - 1 - pos]; if (!en && c <= pos + L) {en = [n, c - pos]; break} pos += L} if (s && en) {r.setStart(...s); r.setEnd(...en); r.deleteContents(); getSelection().removeAllRanges(); getSelection().addRange(r)}},
+  pick(it) {const tx = this.tx, b = this.b; this.stripQuery(); this.close(); readBlock(b); it.run(tx, b); changed()}
+};
+const SLASH = [
+  ['Basic blocks', '¶', 'Text', 'Just start writing with plain text', 'text', b => b.t = 'p'],
+  ['Basic blocks', 'H1', 'Heading 1', 'Big section heading', 'h1 #', b => b.t = 'h1'],
+  ['Basic blocks', 'H2', 'Heading 2', 'Medium section heading', 'h2 ##', b => b.t = 'h2'],
+  ['Basic blocks', 'H3', 'Heading 3', 'Small section heading', 'h3 ###', b => b.t = 'h3'],
+  ['Basic blocks', '•', 'Bulleted list', 'Create a simple bulleted list', 'bullet ul -', b => b.t = 'bul'],
+  ['Basic blocks', '1.', 'Numbered list', 'Create a list with numbering', 'numbered ol', b => b.t = 'num'],
+  ['Basic blocks', '☑', 'To-do list', 'Track tasks with a to-do list', 'todo checkbox task', b => {b.t = 'todo'; b.checked = false}],
+  ['Basic blocks', '❝', 'Quote', 'Capture a quote', 'quote blockquote', b => b.t = 'quote'],
+  ['Basic blocks', '💡', 'Callout', 'Make writing stand out', 'callout note', b => {b.t = 'callout'; b.icon = '💡'; b.color = 'gray_bg'}],
+  ['Basic blocks', '‹›', 'Code', 'Capture a code snippet', 'code snippet', b => {b.t = 'code'; b.text = (b.text || '').replace(/<br>/g, '\n')}],
+  ['Basic blocks', '—', 'Divider', 'Visually divide blocks', 'divider hr line', 'hr'],
+  ['Basic blocks', '▸', 'Toggle list', 'Hide content inside a toggle', 'toggle collapse details', b => {b.t = 'toggle'; b.open = true}],
+  ['Pages', '📄', 'Page', 'Embed a sub-page inside this page', 'page subpage new', 'page'],
+  ['Pages', '↗', 'Link to page', 'Link to an existing page', 'link page mention', 'linkpage'],
+  ['Pages', '🗃️', 'Database – Inline', 'Add an inline table database', 'database table inline', 'db'],
+  ['Inline', '@', 'Mention a person or page', 'Type @ in the text too', 'mention person @', 'mention'],
+  ['Inline', '📅', 'Date or reminder', "Insert today's date", 'date today', 'date']
+];
+function slashCheck(tx, b) {
+  if (menu.open) {const q = menu.query(); if (q == null || /\s\s/.test(q) || q.length > 24) return menu.close(); menu.items = menu.kind === '/' ? slashItems(q) : mentionItems(q); if (!menu.items.length && q.length > 3) return menu.close(); menu.sel = Math.min(menu.sel, Math.max(0, menu.items.length - 1)); menu.draw(); return}
+  const c = caretOff(tx); const t = tx.textContent.replace(/ /g, ' ');
+  if (t[c - 1] === '/' && (c === 1 || /\s/.test(t[c - 2]))) {menu.show(tx, b, '/', c); menu.items = slashItems(''); menu.draw()}
+}
+function mentionCheck(tx, b) {if (menu.open) return; const c = caretOff(tx); const t = tx.textContent.replace(/ /g, ' '); if (t[c - 1] === '@' && (c === 1 || /\s/.test(t[c - 2]))) {menu.show(tx, b, '@', c); menu.items = mentionItems(''); menu.draw()}}
+function slashItems(q) {
+  q = q.toLowerCase();
+  return SLASH.filter(s => !q || s[2].toLowerCase().includes(q) || s[4].includes(q)).map(([g, ic, n, d, , act]) => ({g, ic, n, d, run: (tx, b) => slashRun(act, b)}));
+}
+function slashRun(act, b) {
+  if (typeof act === 'function') {
+    const empty = !b.text?.trim();
+    if (empty || b.t === 'p') {act(b); b.dirty = true; replaceBlock(b, null); if (txOf(b)) setCaret(txOf(b), null)}
+    else {const nb = {t: 'p', ind: b.ind, text: ''}; act(nb); insertBlock(b, nb)}
+    return;
+  }
+  const after = !b.text?.trim() && b.t === 'p' ? (() => {const i = E.blocks.indexOf(b); removeBlock(b); return E.blocks[i - 1] || null})() : b;
+  const add = nb => {const x = insertBlock(after, nb, false); return x};
+  if (act === 'hr') {add({t: 'hr', ind: 0}); focusNear(E.blocks.indexOf(after) + 2, 1, false, true) || insertBlock(E.blocks[E.blocks.indexOf(after) + 1], {t: 'p', ind: 0, text: ''})}
+  else if (act === 'toggle') {const nb = add({t: 'raw', ind: 0, raw: '<toggle>\n<b>Toggle</b>\n\n- \n</toggle>'}); editSource(nb)}
+  else if (act === 'page') {const id = newId(); savePage(id, {title: '', parent: E.id, parentType: isDb(E.id) ? 'database' : 'page', content: '', icon: '', deleted: false}); add({t: 'page', ind: 0, pid: id}); flushSave(); go(id); setTimeout(() => $('#ttl')?.focus(), 150)}
+  else if (act === 'linkpage') pickPage(after?.el || E.el, 'Link to page…', pid => {if (pid) {add({t: 'page', ind: 0, pid}); flushSave()}});
+  else if (act === 'db') {const id = newId(); write('dbs', id, {title: 'Untitled database', icon: '🗃️', parent: E.id, inline: true, deleted: false, sources: JSON.stringify([{name: 'Main', schema: {Name: {type: 'title'}, Status: {type: 'status', options: [{name: 'Not started', color: 'gray'}, {name: 'In progress', color: 'blue'}, {name: 'Done', color: 'green'}]}, Owner: {type: 'person'}, Date: {type: 'date'}, Tags: {type: 'multi_select', options: []}}, views: [{name: 'Table', type: 'table'}, {name: 'Board', type: 'board', groupBy: 'Status'}]}])}); add({t: 'raw', ind: 0, raw: `<database url="https://app.notion.com/p/${id}" inline="true">Untitled database</database>`}); flushSave()}
+  else if (act === 'mention') {const nb = (after === b) ? b : add({t: 'p', ind: 0, text: ''}); const tx = txOf(nb); setCaret(tx, null); document.execCommand('insertText', false, '@'); mentionCheck(tx, nb)}
+  else if (act === 'date') {const nb = (after === b) ? b : add({t: 'p', ind: 0, text: ''}); const tx = txOf(nb); setCaret(tx, null); insertChip(tx, nb, `<mention-date start="${today()}"/>`, '@' + today(), 'mdt')}
+}
+function mentionItems(q) {
+  q = q.toLowerCase(); const ppl = Object.entries(S.users).filter(([, n]) => String(n).toLowerCase().includes(q)).slice(0, 6).map(([id, n]) => ({g: 'People', ic: '👤', n, run: (tx, b) => insertChip(tx, b, `<mention-user url="user://${id}"/>`, '@' + n, 'mu')}));
+  const pgs = searchAll(q || ' ', 8).filter(x => !q || titleOf(x.id).toLowerCase().includes(q)).slice(0, 8).map(x => ({g: 'Link to page', ic: iconOf(x.id), n: titleOf(x.id), d: pathOf(x.id), run: (tx, b) => insertChip(tx, b, `<mention-page url="https://app.notion.com/p/${x.id}"/>`, `<a data-nav="${x.id}">${esc(iconOf(x.id))} ${esc(titleOf(x.id))}</a>`, 'mp', true)}));
+  const dt = 'today'.startsWith(q) || 'date'.startsWith(q) ? [{g: 'Date', ic: '📅', n: 'Today', d: today(), run: (tx, b) => insertChip(tx, b, `<mention-date start="${today()}"/>`, '@' + today(), 'mdt')}] : [];
+  return [...ppl, ...dt, ...pgs];
+}
+function insertChip(tx, b, raw, html, cls, isHtml) {
+  const r = selRange(); if (!r) return; const t = document.createElement('template'); t.innerHTML = chip(raw, isHtml ? html : esc(html), cls) + ' ';
+  const frag = t.content; const last = frag.lastChild; r.deleteContents(); r.insertNode(frag); const s = getSelection(); const nr = document.createRange(); nr.setStartAfter(last); nr.collapse(true); s.removeAllRanges(); s.addRange(nr);
+  readBlock(b); changed();
+}
+
+/* ---- block menu, drag and drop, source editing ---- */
+function blockMenu(anchor, b) {
+  const conv = TEXT_T.has(b.t) ? [['p', 'Text'], ['toggle', 'Toggle list'], ['h1', 'Heading 1'], ['h2', 'Heading 2'], ['h3', 'Heading 3'], ['bul', 'Bulleted list'], ['num', 'Numbered list'], ['todo', 'To-do list'], ['quote', 'Quote'], ['callout', 'Callout'], ['code', 'Code']] : [];
+  const COLORS = ['', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
+  openPop(anchor, `<button class="opt" data-x="del">🗑 Delete</button><button class="opt" data-x="dup">⧉ Duplicate</button><button class="opt" data-x="cm">💬 Comment</button>${b.t !== 'page' ? '<button class="opt" data-x="src">‹/› Edit source</button>' : ''}<button class="opt" data-x="up">↑ Move up</button><button class="opt" data-x="down">↓ Move down</button>${conv.length ? '<div class="ph">Turn into</div>' + conv.map(([t, n]) => `<button class="opt${b.t === t ? ' sel' : ''}" data-t="${t}">${n}</button>`).join('') + '<div class="ph">Color</div><div class="cgrid">' + COLORS.map(c => `<button data-c="${c}" class="${c ? 'c-' + c : ''}" title="${c || 'Default'}">A</button>`).join('') + COLORS.slice(1).map(c => `<button data-c="${c}_bg" class="bgc c-${c}_bg" title="${c} background">A</button>`).join('') + '</div>' : ''}`);
+  pop.onclick = e => {
+    const o = e.target.closest('[data-x],[data-t],[data-c]'); if (!o) return; closePop(); pop.onclick = null; readBlock(b);
+    const i = E.blocks.indexOf(b); const d = o.dataset;
+    if (d.x === 'del') {if (b.t === 'toggle') {const kids = []; for (let k = i + 1; E.blocks[k] && (E.blocks[k].ind || 0) > (b.ind || 0); k++) kids.push(E.blocks[k]); for (const x of kids) removeBlock(x)} removeBlock(b); return}
+    if (d.x === 'dup') {const c = {...b, el: null, raw: b.dirty ? null : b.raw, gap: 0}; if (!b.dirty) c.raw = b.raw; insertBlock(b, c, false); return}
+    if (d.x === 'cm') {openComments({quote: plainOf(b).slice(0, 120)}); return}
+    if (d.x === 'src') {editSource(b); return}
+    if (d.x === 'up' || d.x === 'down') {const j = d.x === 'up' ? i - 1 : i + 1; if (j < 0 || j >= E.blocks.length) return; moveBlock(b, d.x === 'up' ? E.blocks[j] : E.blocks[j], d.x === 'down'); return}
+    if (d.t) {b.t = d.t; if (d.t === 'code') b.text = (b.text || '').replace(/<br>/g, '\n'); if (d.t === 'callout') b.icon = b.icon || '💡'; b.dirty = true; replaceBlock(b, null); changed(); return}
+    if (d.c != null) {b.color = d.c || null; b.dirty = true; replaceBlock(b); changed()}
+  };
+}
+function moveBlock(b, target, after) {
+  const i = E.blocks.indexOf(b); let n = 1; if (b.t === 'toggle') while (E.blocks[i + n] && (E.blocks[i + n].ind || 0) > (b.ind || 0)) n++;
+  const grp = E.blocks.splice(i, n); if (grp.includes(target)) {E.blocks.splice(i, 0, ...grp); return}
+  if (after && target.t === 'toggle') {let k = E.blocks.indexOf(target); while (E.blocks[k + 1] && (E.blocks[k + 1].ind || 0) > (target.ind || 0)) k++; target = E.blocks[k]}
+  let j = E.blocks.indexOf(target); if (after) j++; const d = (target.ind || 0) - (b.ind || 0); for (const x of grp) {x.ind = Math.max(0, (x.ind || 0) + (after && target.t === 'toggle' && target.open ? 0 : d)); x.dirty = true}
+  b.gap = 0; E.blocks.splice(j, 0, ...grp); const ref = E.blocks[j + grp.length]?.el || E.el.querySelector('.etail'); for (const x of grp) {const el = blockEl(x); x.el && x.el.remove(); E.el.insertBefore(el, ref)} renumber(); changed();
+}
+function editSource(b) {
+  readBlock(b); const src = b.dirty || b.raw == null ? serBlock({...b, gap: 0}) : b.raw;
+  const bc = b.el.querySelector('.bc'); bc.innerHTML = `<textarea class="srced" spellcheck="false" aria-label="Block source">${esc(src)}</textarea><div class="bar show"><button class="btn pri" data-e="srcok">Done</button><button class="btn" data-e="srcno">Cancel</button><span class="hint">Notion-flavoured Markdown for this block</span></div>`;
+  const ta = bc.querySelector('textarea'); const fit = () => {ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 4 + 'px'}; ta.oninput = fit; fit(); ta.focus();
+  ta.onkeydown = e => {if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {e.preventDefault(); bc.querySelector('[data-e=srcok]').click()} if (e.key === 'Escape') bc.querySelector('[data-e=srcno]').click()};
+  b.srcDone = ok => {
+    if (!ok) {replaceBlock(b); return}
+    const nb = parseBlocks(ta.value); const i = E.blocks.indexOf(b); b.el.remove(); E.blocks.splice(i, 1);
+    const ref = E.blocks[i]?.el || E.el.querySelector('.etail');
+    nb.forEach((x, k) => {x.dirty = false; x.gap = k ? x.gap : 0; E.blocks.splice(i + k, 0, x); E.el.insertBefore(blockEl(x), ref)});
+    renumber(); changed(); paintComments();
+  };
+}
+const plainOf = b => b.el?.querySelector('.tx')?.textContent || b.el?.querySelector('.bc')?.textContent || '';
+let dragB = null;
+function edClick(e) {
+  const t = e.composedPath()[0]; const x = t.closest?.('[data-e]'); if (!x || !E.el?.contains(x)) return false;
+  const b = bOf(x); const k = x.dataset.e;
+  if (k === 'tail') {const last = E.blocks[E.blocks.length - 1]; if (last && last.t === 'p' && !last.text) setCaret(txOf(last), 0); else insertBlock(last || null, {t: 'p', ind: 0, text: ''}); return true}
+  if (!b) return false;
+  if (k === 'plus') {const nb = insertBlock(b, {t: 'p', ind: 0, text: ''}); const tx = txOf(nb); document.execCommand('insertText', false, '/'); slashCheck(tx, nb); return true}
+  if (k === 'drag') {blockMenu(x, b); return true}
+  if (k === 'tgl') {b.open = !b.open; x.classList.toggle('on', b.open); applyToggles(); if (b.open) {const i = E.blocks.indexOf(b); const nx = E.blocks[i + 1]; if (!nx || (nx.ind || 0) <= (b.ind || 0)) insertBlock(b, {t: 'p', ind: (b.ind || 0) + 1, text: ''})} return true}
+  if (k === 'check') {readBlock(b); b.checked = !b.checked; b.dirty = true; replaceBlock(b); changed(); return true}
+  if (k === 'cicon') {iconPickFn(x, ic => {b.icon = ic; b.dirty = true; replaceBlock(b); changed()}); return true}
+  if (k === 'src') {editSource(b); return true}
+  if (k === 'srcok') {b.srcDone?.(true); return true}
+  if (k === 'srcno') {b.srcDone?.(false); return true}
+  if (k === 'cm') {openComments({focusBlock: b}); return true}
+  return false;
+}
+function iconPickFn(anchor, cb) {
+  const EM = '💡 📌 ⚠️ ❗ ✅ ❓ 📣 🔥 ⭐ 🧠 💰 📅 🔒 👉 ℹ️ 🚀'.split(' ');
+  openPop(anchor, `<div style="display:flex;flex-wrap:wrap;gap:2px">${EM.map(e => `<button class="opt" style="width:auto" data-e2="${e}">${e}</button>`).join('')}</div><input type="text" placeholder="Or paste an emoji" maxlength="8" aria-label="Emoji">`);
+  pop.onclick = e => {const o = e.target.closest('[data-e2]'); if (o) {closePop(); pop.onclick = null; cb(o.dataset.e2)}};
+  pop.querySelector('input').onkeydown = e => {if (e.key === 'Enter' && e.target.value.trim()) {closePop(); pop.onclick = null; cb(e.target.value.trim())}};
+}
+function wireEditor() {
+  const v = $('#view');
+  v.addEventListener('input', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onInput(e)});
+  v.addEventListener('keydown', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onKey(e)});
+  v.addEventListener('paste', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onPaste(e)});
+  v.addEventListener('focusout', e => {const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b || b.t === 'code') return; setTimeout(() => {if (document.activeElement === tx || !b.el?.isConnected) return; readBlock(b); if (/\*|_|`|~~|\[/.test(b.text || '')) {const h = inlineHtml(b.text); if (tx.innerHTML !== h) tx.innerHTML = h} flushSave(); if (E.id && (page(E.id)?.content || '') !== E.last && !E.el?.contains(document.activeElement)) render(true)}, 150)});
+  v.addEventListener('dragstart', e => {const d = e.target.closest?.('.bdrag'); if (!d) return; dragB = bOf(d); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-block', '1'); dragB.el.classList.add('dragging')});
+  v.addEventListener('dragover', e => {if (!dragB) return; const el = e.target.closest?.('.blk'); if (!el || !E.el.contains(el)) return; e.preventDefault(); const r = el.getBoundingClientRect(); for (const x of E.el.querySelectorAll('.dropb,.dropa')) x.classList.remove('dropb', 'dropa'); el.classList.add(e.clientY < r.top + r.height / 2 ? 'dropb' : 'dropa')});
+  v.addEventListener('drop', e => {if (!dragB) return; const el = e.target.closest?.('.blk'); e.preventDefault(); const tb = bOf(el); const after = el?.classList.contains('dropa'); for (const x of E.el.querySelectorAll('.dropb,.dropa')) x.classList.remove('dropb', 'dropa'); if (tb && tb !== dragB) moveBlock(dragB, tb, after); dragB.el?.classList.remove('dragging'); dragB = null});
+  v.addEventListener('dragend', () => {dragB?.el?.classList.remove('dragging'); dragB = null; for (const x of E.el?.querySelectorAll('.dropb,.dropa') || []) x.classList.remove('dropb', 'dropa')});
+  $('#smenu').addEventListener('mousedown', e => e.preventDefault());
+  $('#smenu').addEventListener('click', e => {const o = e.target.closest('.opt'); if (o) menu.pick(menu.items[+o.dataset.i])});
+  /* floating format toolbar */
+  const ftb = $('#ftb'); ftb.addEventListener('mousedown', e => e.preventDefault());
+  document.addEventListener('selectionchange', () => {
+    const r = selRange(); const tx = r && !r.collapsed && r.startContainer.parentElement?.closest?.('.tx'); const b = bOf(tx);
+    if (!b || b.t === 'code' || !tx.contains(r.endContainer)) {ftb.style.display = 'none'; return}
+    const rc = r.getBoundingClientRect(); ftb.style.display = 'flex'; ftb.style.left = Math.max(8, Math.min(innerWidth - ftb.offsetWidth - 8, rc.left + rc.width / 2 - ftb.offsetWidth / 2)) + 'px'; ftb.style.top = Math.max(50, rc.top - 42) + 'px'; ftb.__b = b; ftb.__tx = tx;
+  });
+  ftb.addEventListener('click', e => {
+    const o = e.target.closest('[data-f]'); if (!o) return; const b = ftb.__b, tx = ftb.__tx; if (!b) return; const f = o.dataset.f;
+    if (f === 'code') fmtCode(b); else if (f === 'link') fmtLink(tx, b); else if (f === 'cm') {const q = selRange()?.toString().trim(); ftb.style.display = 'none'; openComments({quote: q.slice(0, 300)})}
+    else if (f === 'color') {const r = selRange().cloneRange(); openPop(o, `<div class="ph">Text color</div><div class="cgrid">${['', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'].map(c => `<button data-c="${c}" class="${c ? 'c-' + c : ''}">A</button>`).join('')}</div>`); pop.onclick = ev => {const c = ev.target.closest('[data-c]'); if (!c) return; closePop(); pop.onclick = null; const s = getSelection(); s.removeAllRanges(); s.addRange(r); const sp = document.createElement('span'); if (c.dataset.c) sp.className = 'c-' + c.dataset.c; sp.append(r.extractContents()); r.insertNode(sp); readBlock(b); changed()}}
+    else {document.execCommand(f); readBlock(b); changed()}
+  });
+}
+
+/* ---------- comments and discussions ----------
+   comments/<id>: {page, root (thread's first comment id, null on the first), quote (text the thread is about, '' for the page), text, by, name, at, resolved, deleted, edited} */
+S.comments = new Map(); S.myName = '';
+const CM = {showResolved: false, draft: null};
+const threadsOf = pid => {
+  const all = [...S.comments.values()].filter(c => c.page === pid && !c.deleted);
+  const roots = all.filter(c => !c.root).sort((a, b) => a.at - b.at);
+  return roots.map(r => ({r, items: [r, ...all.filter(c => c.root === r.id).sort((a, b) => a.at - b.at)]}));
+};
+const openCount = pid => threadsOf(pid).filter(t => !t.r.resolved).length;
+function cmHtml(t) {
+  const s = esc(t).replace(/(^|\s)@([\p{L}][\p{L}.'-]*(?: [\p{Lu}][\p{L}.'-]*)?)/gu, '$1<b class="at">@$2</b>').replace(/https:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+  return s.replace(/\n/g, '<br>');
+}
+function cmWrite(id, data) {
+  if (!S.db) {toast('Not saved: sign in to Claude to comment.'); return}
+  const doc = {...(S.comments.get(id) || {}), ...data}; delete doc.id; S.comments.set(id, {...doc, id}); drawComments(); paintComments(); updCmBtn();
+  const loc = locOf(doc.page); return S.db.doc(colPath('comments', loc === 'mine' && !S.me ? 'owner' : loc) + '/' + id).set(doc).catch(e => toast('Could not save the comment: ' + (e && e.message || 'refused') + '. You may only have view access.'));
+}
+function addComment(text, quote, root) {
+  text = text.trim(); if (!text) return; const id = newId();
+  cmWrite(id, {page: S.cur, root: root || null, quote: root ? '' : (quote || ''), text, by: S.me || null, name: S.myName || 'Someone', at: Date.now(), resolved: false, deleted: false});
+}
+function openComments(opt = {}) {
+  if (!S.cur || !kindOf(S.cur)) return;
+  $('#cp').classList.add('on'); $('#app').classList.add('cpon');
+  if (opt.quote != null) CM.draft = {quote: opt.quote};
+  drawComments();
+  if (opt.focusBlock) {const txt = plainOf(opt.focusBlock); const th = [...$('#cp').querySelectorAll('.thr')].find(x => x.dataset.q && txt.includes(x.dataset.q)); th?.scrollIntoView({block: 'center'}); th?.classList.add('flash')}
+  setTimeout(() => $('#cp .new textarea')?.focus(), 30);
+}
+const closeComments = () => {$('#cp').classList.remove('on'); $('#app').classList.remove('cpon'); CM.draft = null};
+function drawComments() {
+  const cp = $('#cp'); if (!cp.classList.contains('on')) return;
+  const keep = {}; for (const ta of cp.querySelectorAll('textarea')) if (ta.value) keep[ta.dataset.k] = ta.value; const focusK = document.activeElement?.dataset?.k;
+  const th = threadsOf(S.cur); const open = th.filter(t => !t.r.resolved), done = th.filter(t => t.r.resolved);
+  const one = t => `<div class="thr${t.r.resolved ? ' res' : ''}" data-q="${esc(t.r.quote || '')}">${t.r.quote ? `<div class="q" data-cq="${esc(t.r.quote)}">${esc(t.r.quote)}</div>` : ''}${t.items.map(c => `<div class="cm"><div class="ch"><span class="av">${esc((c.name || '?')[0])}</span><b>${esc(c.name || 'Someone')}</b><span class="hint">${ago(c.at)}${c.edited ? ' · edited' : ''}</span>${c === t.r ? `<button class="cx" data-c="res" data-id="${c.id}" title="${t.r.resolved ? 'Re-open' : 'Resolve'}">${t.r.resolved ? '↺' : '✓'}</button>` : ''}${c.by && c.by === S.me ? `<button class="cx" data-c="del" data-id="${c.id}" title="Delete comment">🗑</button>` : ''}</div><div class="cb">${cmHtml(c.text)}</div></div>`).join('')}${t.r.resolved ? '' : `<div class="rep"><textarea rows="1" data-k="r-${t.r.id}" placeholder="Reply…" aria-label="Reply"></textarea><button class="btn pri" data-c="reply" data-id="${t.r.id}">↑</button></div>`}</div>`;
+  cp.innerHTML = `<header><b>Comments</b><span class="hint">${open.length} open</span><button data-c="close" aria-label="Close comments">✕</button></header>
+  <div class="cl">${CM.draft ? '' : ''}<div class="thr new">${CM.draft?.quote ? `<div class="q">${esc(CM.draft.quote)}</div>` : '<div class="hint" style="padding:0 2px 6px">Comment on this page</div>'}<div class="rep"><textarea rows="2" data-k="new" placeholder="Add a comment… (@ to mention)" aria-label="New comment"></textarea><button class="btn pri" data-c="add">↑</button></div>${CM.draft?.quote ? '<button class="hint" data-c="unq" style="padding:2px">✕ comment on the whole page instead</button>' : ''}</div>
+  ${open.map(one).join('') || '<p class="hint" style="padding:8px 4px">No open comments on this page.</p>'}
+  ${done.length ? `<button class="hint" data-c="tog" style="padding:6px 4px">${CM.showResolved ? '▾' : '▸'} ${done.length} resolved</button>${CM.showResolved ? done.map(one).join('') : ''}` : ''}</div>`;
+  for (const ta of cp.querySelectorAll('textarea')) {if (keep[ta.dataset.k]) ta.value = keep[ta.dataset.k]; if (ta.dataset.k === focusK) {ta.focus(); ta.selectionStart = ta.value.length}}
+}
+function cpClick(e) {
+  const o = e.target.closest('[data-c],[data-cq]'); if (!o) return; const d = o.dataset;
+  if (d.cq != null) {const b = E.blocks.find(x => plainOf(x).includes(d.cq)); if (b) {b.el.scrollIntoView({block: 'center', behavior: 'smooth'}); selectBlock(b)} else toast('That text is no longer on the page'); return}
+  switch (d.c) {
+    case 'close': closeComments(); return;
+    case 'tog': CM.showResolved = !CM.showResolved; drawComments(); return;
+    case 'unq': CM.draft = null; drawComments(); return;
+    case 'add': {const ta = $('#cp [data-k=new]'); const v = ta.value; ta.value = ''; addComment(v, CM.draft?.quote); CM.draft = null; drawComments(); return}
+    case 'reply': {const ta = o.parentElement.querySelector('textarea'); const v = ta.value; ta.value = ''; addComment(v, '', d.id); return}
+    case 'res': {const c = S.comments.get(d.id); cmWrite(d.id, {resolved: !c.resolved}); return}
+    case 'del': cmWrite(d.id, {deleted: true, text: ''}); return;
+  }
+}
+function cpKey(e) {
+  const ta = e.target.closest('textarea'); if (!ta) return;
+  if (e.key === 'Enter' && !e.shiftKey && !cmMention.open) {e.preventDefault(); ta.parentElement.querySelector('button')?.click(); return}
+  if (cmMention.open) {if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {e.preventDefault(); cmMention.sel = (cmMention.sel + (e.key === 'ArrowDown' ? 1 : -1) + cmMention.list.length) % cmMention.list.length; cmMention.draw()} else if (e.key === 'Enter' || e.key === 'Tab') {e.preventDefault(); cmMention.pick(cmMention.list[cmMention.sel])} else if (e.key === 'Escape') {e.stopPropagation(); cmMention.close()}}
+}
+const cmMention = {open: false, list: [], sel: 0, ta: null, at: 0,
+  close() {this.open = false; $('#smenu').style.display = 'none'; $('#smenu').onclick = null},
+  draw() {const m = $('#smenu'); m.innerHTML = '<div class="ph">People</div>' + this.list.map((n, i) => `<button class="opt${i === this.sel ? ' sel' : ''}" data-n="${i}"><span class="si">👤</span><b>${esc(n)}</b></button>`).join('')},
+  pick(n) {const ta = this.ta; const v = ta.value; ta.value = v.slice(0, this.at) + '@' + n + ' ' + v.slice(ta.selectionStart); ta.selectionStart = ta.selectionEnd = this.at + n.length + 2; this.close(); ta.focus()}
+};
+function cpInput(e) {
+  const ta = e.target.closest('textarea'); if (!ta) return; ta.style.height = 'auto'; ta.style.height = Math.min(200, ta.scrollHeight + 2) + 'px';
+  const v = ta.value.slice(0, ta.selectionStart); const m = v.match(/(^|\s)@([\p{L} ]{0,20})$/u);
+  if (!m) return cmMention.close();
+  const q = m[2].toLowerCase(); cmMention.list = Object.values(S.users).filter((n, i, a) => a.indexOf(n) === i && String(n).toLowerCase().includes(q)).slice(0, 8);
+  if (!cmMention.list.length) return cmMention.close();
+  cmMention.open = true; cmMention.ta = ta; cmMention.at = v.length - m[2].length - 1; cmMention.sel = 0; const sm = $('#smenu'); sm.style.display = 'block'; const r = ta.getBoundingClientRect(); sm.style.left = Math.max(8, r.left) + 'px'; sm.style.top = Math.min(innerHeight - 330, r.bottom + 4) + 'px'; cmMention.draw();
+  sm.onclick = ev => {const o = ev.target.closest('[data-n]'); if (o) cmMention.pick(cmMention.list[+o.dataset.n])};
+}
+/* highlights in the page text and a 💬 badge beside commented blocks */
+function paintComments() {
+  if (!E.el || !E.el.isConnected || E.id !== S.cur) return;
+  const th = threadsOf(S.cur).filter(t => !t.r.resolved && t.r.quote); const ranges = [];
+  for (const b of E.blocks) {const btn = b.el?.querySelector(':scope > .bcm'); if (btn) btn.hidden = true}
+  const per = new Map();
+  for (const t of th) {
+    const b = E.blocks.find(x => plainOf(x).includes(t.r.quote)) || E.blocks.find(x => t.r.quote.includes(plainOf(x).trim()) && plainOf(x).trim().length > 8); if (!b) continue;
+    per.set(b, (per.get(b) || 0) + 1);
+    const tx = b.el.querySelector('.tx'); if (tx && window.Highlight) {const w = document.createTreeWalker(tx, NodeFilter.SHOW_TEXT); let n, acc = '', nodes = []; while ((n = w.nextNode())) {nodes.push([n, acc.length]); acc += n.nodeValue} const at = acc.indexOf(t.r.quote); if (at >= 0) {const end = at + t.r.quote.length; const r = document.createRange(); for (const [nn, off] of nodes) {if (at >= off && at <= off + nn.length) r.setStart(nn, at - off); if (end >= off && end <= off + nn.length) {r.setEnd(nn, end - off); break}} ranges.push(r)}}
+  }
+  for (const [b, n] of per) {const btn = b.el.querySelector(':scope > .bcm'); if (btn) {btn.hidden = false; btn.textContent = '💬 ' + n}}
+  try {if (window.CSS?.highlights) CSS.highlights.set('cmt', new Highlight(...ranges))} catch {}
+}
+function updCmBtn() {const b = $('#bCm'); if (!b) return; const ok = S.cur && kindOf(S.cur) && !isDb(S.cur); b.hidden = !ok; if (ok) {const n = openCount(S.cur); b.textContent = n ? '💬 ' + n : '💬'}}
+
+/* ---------- database menus ---------- */
+const label = (n, s) => (s && s.label) || n;
+function colMenu(anchor, dbId, p) {
+  const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const isT = p === '__title'; const key = isT ? Object.keys(sch).find(k => sch[k].type === 'title') : p; const s = sch[key] || {type: 'title'};
+  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${isT ? '' : '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
+  const inp = pop.querySelector('#cn'); const rename = () => {const v = inp.value.trim(); if (v && key && v !== label(key, s)) saveDb(dbId, x => {x.sources[st.src].schema[key].label = v})};
+  inp.onkeydown = e => {if (e.key === 'Enter') {rename(); closePop()}}; pop.onclose = rename;
+  pop.onclick = e => {const o = e.target.closest('[data-x]'); if (!o) return; const x = o.dataset.x; pop.onclick = null; closePop();
+    if (x === 'asc' || x === 'desc') st.sort = {p, dir: x === 'asc' ? 1 : -1}; if (x === 'nosort') st.sort = null;
+    if (x === 'filter') {st.f = {p, q: ''}; LS.set('vs', S.vs); redrawDb(dbId); setTimeout(() => filterPop(document.querySelector(`.dbw [data-a=filter][data-db="${dbId}"]`) || anchor, dbId), 50); return}
+    if (x === 'hide') {if (confirm(`Delete the property "${label(key, s)}" from this database? Its values stay in the data and can be restored by Claude.`)) saveDb(dbId, d => {d.sources[st.src].schema[key].hidden = true})}
+    LS.set('vs', S.vs); redrawDb(dbId)};
+}
+const redrawDb = dbId => {for (const m of mounted) if (m.el.isConnected && m.dbId === dbId) {m.drawTabs?.(); m.draw()}};
+function filterPop(anchor, dbId) {
+  const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const f = st.f || {p: '__any', q: ''};
+  openPop(anchor, `<div class="ph">Show rows where</div><select id="fp" aria-label="Property"><option value="__any">Any property</option><option value="__title"${f.p === '__title' ? ' selected' : ''}>Title</option>${Object.entries(sch).filter(([, s]) => s.type !== 'title' && !s.hidden).map(([n, s]) => `<option value="${esc(n)}"${f.p === n ? ' selected' : ''}>${esc(label(n, s))}</option>`).join('')}</select><input type="text" id="fq" placeholder="contains…" value="${esc(f.q || '')}" aria-label="Contains" style="margin-top:6px"><div style="display:flex;gap:6px;margin-top:8px"><button class="btn pri" id="fok">Apply</button><button class="btn" id="fclr">Clear filter</button></div>`);
+  const ap = q => {st.f = q == null ? null : {p: pop.querySelector('#fp').value, q}; LS.set('vs', S.vs); closePop(); redrawDb(dbId)};
+  pop.querySelector('#fok').onclick = () => ap(pop.querySelector('#fq').value.trim()); pop.querySelector('#fclr').onclick = () => ap(null);
+  pop.querySelector('#fq').onkeydown = e => {if (e.key === 'Enter') ap(e.target.value.trim())};
+}
+function rowMenu(anchor, id) {
+  const r = row(id); if (!r) return;
+  openPop(anchor, `<button class="opt" data-x="open">⤢ Open</button><button class="opt" data-x="dup">⧉ Duplicate</button><button class="opt" data-x="cm">💬 Comment</button><button class="opt" data-x="del">🗑 Delete</button>`);
+  pop.onclick = e => {const o = e.target.closest('[data-x]'); if (!o) return; pop.onclick = null; closePop(); const x = o.dataset.x;
+    if (x === 'open') go(id);
+    if (x === 'cm') {go(id); setTimeout(() => openComments(), 200)}
+    if (x === 'del') {saveRow(id, {deleted: true}); toast('Row moved to Trash')}
+    if (x === 'dup') {const nid = newId(); saveRow(nid, {db: r.db, src: r.src | 0, title: (r.title || 'Untitled') + ' (copy)', icon: r.icon, props: {...r.props}}); const pc = page(id)?.content; if (pc) savePage(nid, {content: pc}); toast('Duplicated')}};
+}
+function dupPage(id) {
+  const p = page(id); if (!p) return; const nid = newId(); if (S.loc.has(id)) S.loc.set(nid, S.loc.get(id));
+  savePage(nid, {title: (p.title || 'Untitled') + ' (copy)', icon: p.icon || '', parent: p.parent || null, parentType: p.parentType || null, content: p.content || '', deleted: false, ...(p.space ? {space: p.space} : {})}); go(nid); toast('Duplicated');
+}
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const t = e.composedPath()[0]; if (!t || !t.closest) return;
+  if (pop.style.display === 'block' && !e.composedPath().includes(pop)) {closePop(); if (!t.closest('[data-a="pv"]')) return}
+  if ($('#ov').style.display === 'flex' && t === $('#ov')) {closeOv(); return}
+  if (edClick(e)) {e.preventDefault(); return}
+  const a = t.closest('[data-a]'); const nav = t.closest('[data-nav]');
+  if (a && (!nav || nav.contains(a))) {
+    e.preventDefault(); e.stopPropagation(); const d = a.dataset;
+    switch (d.a) {
+      case 'tw': S.open.has(d.id) ? S.open.delete(d.id) : S.open.add(d.id); LS.set('open', [...S.open]); drawTree(); return;
+      case 'addsub': newPage(d.id, isDb(d.id) ? 'database' : 'page'); return;
+      case 'newpriv': newPage(null, 'page', 'Private'); return;
+      case 'newteam': newPage(null, 'page', d.id); return;
+      case 'tsp': {S.closed = S.closed || new Set(); S.closed.has(d.id) ? S.closed.delete(d.id) : S.closed.add(d.id); drawTree(); return}
+      case 'pv': editProp(a, d.row, d.prop); return;
+      case 'addrow': {const ex = {}; if (d.gp && d.gv) ex[d.gp] = d.gv; newRow(d.db, ex); return}
+      case 'view': {vsOf(d.db).v = +d.v; LS.set('vs', S.vs); const el = a.closest('.dbw'); if (el) mountDb(el, d.db, {inline: !!el.closest('.ct')}); return}
+      case 'sort': {const st = vsOf(d.db); st.sort = st.sort && st.sort.p === d.p ? (st.sort.dir > 0 ? {p: d.p, dir: -1} : null) : {p: d.p, dir: 1}; a.closest('.dbw').__m.draw(); return}
+      case 'mon': {const st = vsOf(d.db); if (+d.d === 0) st.month = today().slice(0, 7); else {const [y, m] = st.month.split('-').map(Number); const n = new Date(y, m - 1 + +d.d, 1); st.month = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0')} a.closest('.dbw').__m.draw(); return}
+      case 'edit': startEdit(d.id); return;
+      case 'save': saveEdit(); return;
+      case 'cancel': S.editing = null; hot(); render(); return;
+      case 'linkpage': pickPage(a, 'Insert a link to…', id => {const ed = $('#ed'); if (!ed || !id) return; const s = `\n<page url="https://app.notion.com/p/${id}">${titleOf(id)}</page>\n`; ed.setRangeText(s, ed.selectionStart, ed.selectionEnd, 'end'); ed.dispatchEvent(new Event('input')); ed.focus()}); return;
+      case 'icon': iconPick(a, d.id); return;
+      case 'del': delItem(d.id); return;
+      case 'restore': restore(d.id); return;
+      case 'move': moveItem(a, d.id); return;
+      case 'hist': history(a, d.id); return;
+      case 'newdb': newDb(d.id); return;
+      case 'addprop': addProp(a, d.db); return;
+      case 'addview': addView(a, d.db); return;
+      case 'ask': openAi(); return;
+      case 'cmt': openComments(); return;
+      case 'colmenu': colMenu(a, d.db, d.p); return;
+      case 'rowmenu': rowMenu(a, d.row); return;
+      case 'filter': filterPop(a, d.db); return;
+    }
+  }
+  if (nav) {e.preventDefault(); closeOv(); go(nav.dataset.nav)}
+});
+document.addEventListener('dragstart', e => {const c = e.composedPath()[0]?.closest?.('[data-drag]'); if (c) e.dataTransfer.setData('text/plain', c.dataset.drag)});
+document.addEventListener('dragover', e => {const c = e.composedPath()[0]?.closest?.('[data-drop]'); if (c) {e.preventDefault(); c.classList.add('drop')}});
+document.addEventListener('dragleave', e => {e.composedPath()[0]?.closest?.('[data-drop]')?.classList.remove('drop')});
+document.addEventListener('drop', e => {const c = e.composedPath()[0]?.closest?.('[data-drop]'); if (!c) return; e.preventDefault(); c.classList.remove('drop'); const id = e.dataTransfer.getData('text/plain'); if (id && row(id)) saveRow(id, {props: {[c.dataset.g]: c.dataset.drop || null}})});
+document.addEventListener('keydown', e => {if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {e.preventDefault(); openSearch()} if (e.key === 'Escape') {closePop(); closeOv(); menu.close()}});
+addEventListener('hashchange', route);
+$('#bSearch').onclick = openSearch; $('#bHome').onclick = () => go(''); $('#bTrash').onclick = () => {location.hash = 'trash'};
+wireEditor(); $('#cp').addEventListener('click', cpClick); $('#cp').addEventListener('keydown', cpKey); $('#cp').addEventListener('input', cpInput); $('#bCm').onclick = () => $('#cp').classList.contains('on') ? closeComments() : openComments();
+$('#bNew').onclick = () => newPage(null, 'page', 'Private');
+$('#menu').onclick = () => $('#app').classList.toggle('open');
+$('#bFav').onclick = () => {if (!S.cur || S.cur === 'trash') return; S.favs = S.favs.includes(S.cur) ? S.favs.filter(x => x !== S.cur) : [S.cur, ...S.favs]; LS.set('favs', S.favs); drawTree(); crumbs()};
+$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id (for Claude)</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>'}`); pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
+const openAi = () => {$('#ai').style.display = 'flex'; $('#fab').style.display = 'none'; $('#aiQ').focus()};
+$('#fab').onclick = openAi; $('#aiX').onclick = () => {$('#ai').style.display = 'none'; $('#fab').style.display = ''};
+$('#aiF').addEventListener('submit', e => {e.preventDefault(); ask()});
+$('#aiQ').addEventListener('keydown', e => {if (e.key === 'Enter' && !e.shiftKey) {e.preventDefault(); ask()}});
+addEventListener('claude:export', e => {const m = mounted[0]; if (m && m.rows) e.detail.setRows('.tbl table', m.rows.map(r => ({Title: r.title, ...Object.fromEntries(Object.entries(r.props || {}).map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')]))})))});
+
+/* ---------- page images: packed into a few bundle files (img/pk/<n>.json) ---------- */
+const PK = {idx: null, bins: new Map()};
+async function packImg(n) {
+  PK.idx = PK.idx || fetch('img/pk/index.json').then(r => r.json());
+  const b = (await PK.idx)[n]; if (b == null) return null;
+  if (!PK.bins.has(b)) PK.bins.set(b, fetch('img/pk/' + b + '.json').then(r => {if (!r.ok) throw new Error('bundle ' + b); return r.json()}));
+  return (await PK.bins.get(b))[n] || null;
+}
+
+/* ---------- boot ---------- */
+async function load(url, part, of) {
+  const res = await fetch(url, {cache: 'no-cache'}); if (!res.ok) throw new Error(url + ' ' + res.status);
+  const rd = res.body?.getReader?.(); if (!rd) return res.json();
+  const chunks = []; let n = 0; for (;;) {const {done, value} = await rd.read(); if (done) break; chunks.push(value); n += value.length; $('#pbt').textContent = `${(n / 1e6).toFixed(1)} MB received`; $('#pbi').style.width = Math.min(100, (part / of) * 100 + 30 / of) + '%'}
+  return JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));
+}
+async function boot(saved) {
+  try {
+    const [pages, dbs, users] = [await load('data/pages.json', 0, 3), await load('data/dbs.json', 1, 3), await load('data/users.json', 2, 3).catch(() => ({}))];
+    S.users = users || {};
+    for (const p of pages) if (!(!p.title && /^<callout icon="🔒">This page was not readable/.test(p.content || ''))) S.seedPages.set(p.id, p);
+    for (const d of dbs) {S.seedDbs.set(d.id, d); d.sources.forEach((s, i) => s.rows.forEach((r, j) => {r.title = plainTitle(r.title); S.seedRows.set(r.id, {...r, db: d.id, src: i, order: j})}))}
+  } catch (e) {$('#view').innerHTML = `<div class="pg"><h1 class="ttl">Could not load the workspace</h1><p class="hint">${esc(e.message)}</p></div>`; return}
+  route();
+  if (saved?.editing && kindOf(saved.editing.id)) {location.hash = 'p-' + saved.editing.id; route(); startEdit(saved.editing.id); $('#ed').value = saved.editing.text; $('#ed').dispatchEvent(new Event('input'))}
+  connect();
+}
+window.claude?.hot?.ready ? window.claude.hot.ready(boot) : boot(window.claude?.hot?.data ?? {});
+}

@@ -1,0 +1,29 @@
+[
+ {
+  "id": "000000000000000000000000000000a1",
+  "title": "Welcome",
+  "icon": "👋",
+  "cover": null,
+  "parent": null,
+  "parentType": null,
+  "content": "This is a sample workspace so there is something to click on. Replace it with your own content whenever you like.\n\n<callout icon=\"💡\">\n\tEverything here can be edited. Click into any text and type. Press `/` on an empty line for the block menu.\n</callout>\n\n## Start here\n\n<page url=\"https://folio.local/000000000000000000000000000000a2\">How this workspace works</page>\n<page url=\"https://folio.local/000000000000000000000000000000a3\">Meeting notes</page>\n\n## Tasks\n\n<database url=\"https://folio.local/000000000000000000000000000000d1\" inline=\"true\">Tasks</database>\n"
+ },
+ {
+  "id": "000000000000000000000000000000a2",
+  "title": "How this workspace works",
+  "icon": "📘",
+  "cover": null,
+  "parent": "000000000000000000000000000000a1",
+  "parentType": "page",
+  "content": "## Pages\n\nPages hold text, headings, lists, to-dos, callouts, toggles, tables, images and code. Pages can live inside other pages.\n\n- [ ] Make a private page from the **Private** section of the sidebar\n- [ ] Comment on a sentence by selecting it\n- [x] Open this page\n\n## Databases\n\nA database is a set of rows with properties. The same rows can be shown as a table, board, list, gallery, calendar or timeline.\n\n## Who can see what\n\nEverything in a teamspace is visible to every member. The **Private** section is visible to you alone.\n\n## Ask the AI\n\nUse the round button at the bottom right to ask a question about the workspace or to have the current page rewritten.\n"
+ },
+ {
+  "id": "000000000000000000000000000000a3",
+  "title": "Meeting notes",
+  "icon": "🗒️",
+  "cover": null,
+  "parent": "000000000000000000000000000000a1",
+  "parentType": "page",
+  "content": "### Weekly sync\n\n**Decisions**\n\n1. Ship the onboarding checklist this week\n2. Review open tasks every Monday\n\n> Keep notes short: decisions first, then owners.\n"
+ }
+]

@@ -1,0 +1,46 @@
+// Storage: one SQLite file (node:sqlite, no native dependencies).
+// Documents live in collections addressed by a path, exactly as the web client asks for them:
+//   pages | rows | dbs | comments                    shared with every member
+//   data/users/<userId>/lists/<collection>            private to that one person
+//   owner<collection>                                 private to the workspace owner
+import {DatabaseSync} from 'node:sqlite';
+import {mkdirSync} from 'node:fs';
+import path from 'node:path';
+
+const COLS = new Set(['pages', 'rows', 'dbs', 'comments']);
+
+export function openStore(dataDir) {
+  mkdirSync(dataDir, {recursive: true});
+  const db = new DatabaseSync(path.join(dataDir, 'folio.db'));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, pass TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user TEXT NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, role TEXT NOT NULL, created INTEGER NOT NULL, used_by TEXT);
+    CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL, by TEXT, PRIMARY KEY (col, id));
+  `);
+  const q = sql => db.prepare(sql);
+  return {
+    db,
+    close: () => db.close(),
+    setting: (k, dflt = null) => q('SELECT v FROM settings WHERE k = ?').get(k)?.v ?? dflt,
+    setSetting: (k, v) => q('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v)),
+    list: col => q('SELECT id, data FROM docs WHERE col = ?').all(col).map(r => ({id: r.id, data: JSON.parse(r.data)})),
+    put: (col, id, data, by) => q('INSERT INTO docs (col, id, data, updated, by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(col, id) DO UPDATE SET data = excluded.data, updated = excluded.updated, by = excluded.by').run(col, id, JSON.stringify(data), Date.now(), by),
+    del: (col, id) => q('DELETE FROM docs WHERE col = ? AND id = ?').run(col, id)
+  };
+}
+
+// What a person may do with a collection path. Returns {read, write}; an unknown path grants nothing.
+export function access(user, col) {
+  const none = {read: false, write: false};
+  if (!user || typeof col !== 'string') return none;
+  let m = col.match(/^data\/users\/([A-Za-z0-9_-]+)\/lists\/([a-z]+)$/);
+  if (m) return COLS.has(m[2]) && m[1] === user.id ? {read: true, write: true} : none;
+  m = col.match(/^owner([a-z]+)$/);
+  if (m) return COLS.has(m[1]) && user.role === 'owner' ? {read: true, write: true} : none;
+  if (!COLS.has(col)) return none;
+  // Viewers read everything shared; they may comment but not edit pages, rows or databases.
+  return {read: true, write: user.role !== 'viewer' || col === 'comments'};
+}

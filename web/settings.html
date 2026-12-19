@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · Folio</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="ui.css">
+</head>
+<body>
+<main>
+  <p><a href="/">← Back to the workspace</a></p>
+  <h1>Settings</h1>
+  <p class="sub" id="whoami"></p>
+
+  <h2>Your name</h2>
+  <div class="bar"><input id="name" aria-label="Your name"><button id="saveName">Save</button></div>
+
+  <h2>AI</h2>
+  <div class="card" id="ai"></div>
+  <div id="keyBox" hidden>
+    <label for="key">Claude API key (kept in the Mac keychain, never shown again)</label>
+    <div class="bar"><input id="key" type="password" autocomplete="off" placeholder="sk-ant-…"><button id="saveKey">Save key</button><button id="dropKey" class="danger">Remove key</button></div>
+  </div>
+
+  <div id="people" hidden>
+    <h2>People</h2>
+    <div id="users"></div>
+    <div id="owner" hidden>
+      <h2>Invite someone</h2>
+      <p class="mut">Create a code and send it to them. Each code works once.</p>
+      <div class="bar"><select id="role" aria-label="Role"><option value="member">Member: can edit</option><option value="viewer">Viewer: can read and comment</option></select><button id="invite" class="pri">Create invite code</button></div>
+      <div id="invites"></div>
+    </div>
+  </div>
+
+  <h2 id="outH">Session</h2>
+  <button id="out">Sign out</button>
+  <div class="err" id="err" role="alert"></div>
+</main>
+<script src="settings.js"></script>
+</body>
+</html>

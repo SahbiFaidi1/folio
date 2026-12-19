@@ -1,0 +1,181 @@
+// Folio server: static web app, accounts, document storage with live updates, and the AI proxy.
+// Node's standard library only (plus the Claude SDK in ai.js).
+import http from 'node:http';
+import {createReadStream, existsSync, statSync} from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {timingSafeEqual} from 'node:crypto';
+import {openStore, access} from './store.js';
+import {makeAuth} from './auth.js';
+import {makeAI} from './ai.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2'};
+const PUBLIC = new Set(['/login.html', '/login.js', '/ui.css', '/favicon.svg']);
+const MAX_BODY = 8 * 1024 * 1024;
+const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' https:; frame-src https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+class HttpError extends Error {constructor(status, message) {super(message); this.status = status}}
+const same = (a, b) => {const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y)};
+
+export function createApp(opts = {}) {
+  const mode = opts.mode === 'desktop' ? 'desktop' : 'web';
+  const dataDir = opts.dataDir || process.env.FOLIO_DATA || path.join(ROOT, 'data');
+  const webDir = path.join(ROOT, 'web');
+  // Workspace content to start from: your own in seed/ (never committed), else the small sample.
+  const seedDir = opts.seedDir || process.env.FOLIO_SEED || (existsSync(path.join(ROOT, 'seed/data/pages.json')) ? path.join(ROOT, 'seed') : path.join(ROOT, 'sample-seed'));
+  const secure = opts.secure ?? process.env.FOLIO_SECURE === '1';
+  const trustProxy = process.env.FOLIO_TRUST_PROXY === '1';
+  const store = openStore(dataDir);
+  const auth = makeAuth(store, {openSignup: process.env.FOLIO_OPEN_SIGNUP === '1'});
+  const ai = makeAI({mode, getApiKey: opts.getApiKey});
+  const localToken = mode === 'desktop' ? opts.localToken : null;
+  if (mode === 'desktop' && !localToken) throw new Error('desktop mode needs a localToken');
+
+  const streams = new Set();   // open live-update connections: {res, user}
+  const attempts = new Map();  // sign-in attempts per address
+  const aiUse = new Map();     // AI requests per person
+
+  const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => {const i = c.indexOf('='); return i < 0 ? ['', ''] : [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1).trim())]}));
+  const ipOf = req => (trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '';
+  const isHttps = req => secure || (trustProxy && req.headers['x-forwarded-proto'] === 'https');
+  const sessionCookie = (req, token, maxAge) => `folio_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
+
+  function userOf(req) {
+    const c = cookies(req);
+    if (mode === 'desktop') return c.folio_local && same(c.folio_local, localToken) ? auth.localOwner() : null;
+    return auth.bySession(c.folio_session);
+  }
+  function limited(map, key, max, windowMs) {
+    const now = Date.now(); const e = map.get(key);
+    if (!e || now - e.t > windowMs) {map.set(key, {n: 1, t: now}); return false}
+    return ++e.n > max;
+  }
+  const send = (res, status, body, headers = {}) => {const s = JSON.stringify(body); res.writeHead(status, {'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...headers}); res.end(s)};
+  async function readJson(req) {
+    let n = 0; const chunks = [];
+    for await (const c of req) {n += c.length; if (n > MAX_BODY) throw new HttpError(413, 'Too large.'); chunks.push(c)}
+    try {return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')} catch {throw new HttpError(400, 'Bad JSON.')}
+  }
+  // Requests that change something must come from our own pages: a custom header (which other sites
+  // cannot send without permission) and, when the browser states it, a matching origin.
+  function guardWrite(req) {
+    if (req.headers['x-folio'] !== '1') throw new HttpError(403, 'Refused.');
+    const o = req.headers.origin; if (o) {let h = ''; try {h = new URL(o).host} catch {} if (h !== req.headers.host) throw new HttpError(403, 'Refused.')}
+  }
+  function publish(col, id, data) {
+    const line = `data: ${JSON.stringify({col, id, data})}\n\n`;
+    for (const s of streams) if (access(s.user, col).read) s.res.write(line);
+  }
+  // When someone's role changes or they are removed, their open connections must not keep the old rights.
+  function kick(userId) {for (const s of [...streams]) if (s.user.id === userId) {s.res.end(); streams.delete(s)}}
+
+  function serveFile(res, file, cache) {
+    let st; try {st = statSync(file)} catch {st = null}
+    if (!st || !st.isFile()) {res.writeHead(404, {'Content-Type': 'text/plain'}); return res.end('Not found')}
+    res.writeHead(200, {'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache});
+    createReadStream(file).pipe(res);
+  }
+  const inside = (dir, rel) => {const f = path.resolve(dir, '.' + path.posix.normalize('/' + rel)); return f === dir || f.startsWith(dir + path.sep) ? f : null};
+
+  async function api(req, res, url, user) {
+    const p = url.pathname, m = req.method;
+    if (m !== 'GET') guardWrite(req);
+
+    if (p === '/api/me' && m === 'GET') return send(res, 200, {user, mode, name: user ? (process.env.FOLIO_NAME || 'Folio').slice(0, 40) : undefined, setup: mode === 'web' && auth.count() === 0, ai: user ? ai.status() : null});
+    if (p === '/api/signup' && m === 'POST') {
+      if (mode !== 'web') throw new HttpError(404, 'Not found.');
+      if (limited(attempts, ipOf(req), 10, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
+      let u; try {u = auth.signup(await readJson(req))} catch (e) {throw e.status ? e : new HttpError(400, e.message)}
+      return send(res, 200, {user: u}, {'Set-Cookie': sessionCookie(req, auth.newSession(u.id), 2592000)});
+    }
+    if (p === '/api/login' && m === 'POST') {
+      if (mode !== 'web') throw new HttpError(404, 'Not found.');
+      if (limited(attempts, ipOf(req), 10, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
+      const b = await readJson(req); const u = auth.login(b.email, b.password);
+      if (!u) throw new HttpError(401, 'Wrong email or password.');
+      return send(res, 200, {user: u}, {'Set-Cookie': sessionCookie(req, auth.newSession(u.id), 2592000)});
+    }
+    if (p === '/api/logout' && m === 'POST') {auth.endSession(cookies(req).folio_session); return send(res, 200, {ok: true}, {'Set-Cookie': sessionCookie(req, '', 0)})}
+
+    if (!user) throw new HttpError(401, 'Sign in first.');
+
+    if (p === '/api/users' && m === 'GET') return send(res, 200, {users: auth.all().map(u => user.role === 'owner' ? u : {id: u.id, name: u.name, role: u.role})});
+    if (p === '/api/profile' && m === 'POST') {const b = await readJson(req); if (!String(b.name || '').trim()) throw new HttpError(400, 'Enter a name.'); auth.rename(user.id, b.name); return send(res, 200, {ok: true})}
+
+    if (p === '/api/docs' && m === 'GET') {
+      const col = url.searchParams.get('col'); if (!access(user, col).read) throw new HttpError(403, 'No access.');
+      return send(res, 200, {docs: store.list(col)});
+    }
+    if (p === '/api/docs' && (m === 'PUT' || m === 'DELETE')) {
+      const b = m === 'PUT' ? await readJson(req) : {col: url.searchParams.get('col'), id: url.searchParams.get('id')};
+      if (!access(user, b.col).write) throw new HttpError(403, 'You only have view access.');
+      if (!/^[A-Za-z0-9_-]{1,80}$/.test(b.id || '')) throw new HttpError(400, 'Bad id.');
+      if (m === 'DELETE') {store.del(b.col, b.id); publish(b.col, b.id, null); return send(res, 200, {ok: true})}
+      if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw new HttpError(400, 'Bad document.');
+      store.put(b.col, b.id, b.data, user.id); publish(b.col, b.id, b.data); return send(res, 200, {ok: true});
+    }
+    if (p === '/api/events' && m === 'GET') {
+      res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'});
+      res.write('retry: 2000\n\n');
+      const s = {res, user}; streams.add(s);
+      const beat = setInterval(() => res.write(': keep-alive\n\n'), 25000);
+      req.on('close', () => {clearInterval(beat); streams.delete(s)});
+      return;
+    }
+    if (p === '/api/ai' && m === 'POST') {
+      if (limited(aiUse, user.id, 40, 3e5)) throw new HttpError(429, 'Too many AI requests. Wait a few minutes.');
+      const body = await readJson(req);
+      res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'});
+      const ac = new AbortController(); res.on('close', () => {if (!res.writableEnded) ac.abort()});
+      await ai.run(body, (event, data) => {if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)}, ac.signal);
+      return res.end();
+    }
+
+    // Owner only from here: people and invitations.
+    if (p.startsWith('/api/admin/')) {
+      if (user.role !== 'owner' || mode !== 'web') throw new HttpError(403, 'Only the workspace owner can do this.');
+      if (p === '/api/admin/invites' && m === 'GET') return send(res, 200, {invites: auth.invites()});
+      if (p === '/api/admin/invites' && m === 'POST') {const b = await readJson(req); return send(res, 200, {code: auth.newInvite(b.role)})}
+      if (p === '/api/admin/invites' && m === 'DELETE') {auth.dropInvite(url.searchParams.get('code')); return send(res, 200, {ok: true})}
+      if (p === '/api/admin/role' && m === 'POST') {const b = await readJson(req); if (!['member', 'viewer'].includes(b.role)) throw new HttpError(400, 'Bad role.'); auth.setRole(b.id, b.role); kick(b.id); return send(res, 200, {ok: true})}
+      if (p === '/api/admin/remove' && m === 'POST') {const b = await readJson(req); if (!auth.remove(b.id)) throw new HttpError(400, 'That person cannot be removed.'); kick(b.id); return send(res, 200, {ok: true})}
+    }
+    throw new HttpError(404, 'Not found.');
+  }
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin'); res.setHeader('Content-Security-Policy', CSP);
+    try {
+      const url = new URL(req.url, 'http://x'); const p = decodeURIComponent(url.pathname);
+      // The desktop app answers only requests addressed to this machine (blocks DNS-rebinding tricks).
+      if (mode === 'desktop' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) throw new HttpError(403, 'Refused.');
+      const user = userOf(req);
+      if (p.startsWith('/api/')) return await api(req, res, url, user);
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Not allowed.');
+      if (PUBLIC.has(p)) return serveFile(res, path.join(webDir, p), 'no-cache');
+      // Everything else, including workspace content and images, needs a signed-in person.
+      if (!user) {
+        if (p === '/' || p.endsWith('.html')) {res.writeHead(302, {Location: '/login.html'}); return res.end()}
+        throw new HttpError(401, 'Sign in first.');
+      }
+      if (p.startsWith('/data/') || p.startsWith('/img/')) {
+        const f = inside(seedDir, p.slice(1));
+        if (f && existsSync(f)) return serveFile(res, f, p.startsWith('/img/') ? 'private, max-age=86400' : 'no-cache');
+        // A workspace without imported content or images is fine: answer with "nothing".
+        if (/^\/data\/(pages|dbs)\.json$/.test(p)) return send(res, 200, []);
+        if (p === '/data/users.json' || p === '/img/pk/index.json') return send(res, 200, {});
+        throw new HttpError(404, 'Not found.');
+      }
+      const f = inside(webDir, p === '/' ? 'index.html' : p.slice(1));
+      if (!f) throw new HttpError(404, 'Not found.');
+      return serveFile(res, f, 'no-cache');
+    } catch (e) {
+      if (!e.status) console.error('[server]', e);
+      if (res.headersSent) return res.end();
+      send(res, e.status || 500, {error: e.status ? e.message : 'Something went wrong.'});
+    }
+  });
+  server.on('close', () => {for (const s of streams) s.res.end(); store.close()});
+  return {server, store, auth, ai};
+}
