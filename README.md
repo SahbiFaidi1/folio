@@ -1,16 +1,32 @@
 # Folio
 
-A team workspace of pages and databases, with Claude built in. It runs three ways from one codebase:
+A workspace of pages and databases for a team, with AI built in. One codebase runs as a website for the whole team and as a Mac app.
 
-| Where | How | Who it is for |
-|---|---|---|
-| **Online** | `npm start` on a server, behind HTTPS | The whole team, with accounts, invites and live updates |
-| **Mac app** | `npm run package:mac` builds `Folio.app` | One person, offline, data stored on the Mac |
-| **Mac app → online** | Start the app with `FOLIO_SERVER=https://…` | The team workspace in its own window |
+## Features
 
-Folio is a clean-room project. It was built by studying how workspace tools of this kind behave from the outside and writing every line from scratch. See [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md) for the method and its limits, and [docs/ROADMAP.md](docs/ROADMAP.md) for what exists today and what does not.
+**Pages**
+- Block editor: headings, lists, to-dos, quotes, callouts, code, dividers, toggles, sub-pages
+- `/` menu and Markdown-style shortcuts (`#`, `-`, `[]`, `>`, `---`)
+- Icons, covers, full width, duplicate, move, trash and restore, version history
+- Search across titles, text and database rows (`Cmd/Ctrl+K`)
 
-## Run it
+**Databases**
+- Six views: table, board, list, gallery, calendar, timeline
+- Twelve property types, sort, filter, row search
+- Every row is also a page
+
+**Team**
+- Accounts with invite codes and three roles: owner, member, viewer
+- Teamspaces visible to everyone, plus a Private section per person
+- Comments with replies and resolve
+- Live updates: other people's changes appear without a reload
+
+**AI**
+- Ask questions about a page or the whole workspace
+- Have a page rewritten and review the change before applying it
+- Powered by Claude, with the key kept on the server or in the Mac keychain
+
+## Quick start
 
 Needs Node 22.13 or newer.
 
@@ -22,55 +38,76 @@ npm install
 npm start
 ```
 
-Open http://127.0.0.1:4010. The first account you create owns the workspace. Everyone else joins with a single-use invite code that the owner creates under Settings (click your name in the sidebar).
+Open http://127.0.0.1:4010. The first account you create owns the workspace. Everyone else joins with a single-use invite code created under Settings (click your name in the sidebar).
 
-Settings are environment variables; [.env.example](.env.example) lists them all.
+## Ways to run it
+
+| Where | How | For |
+|---|---|---|
+| Online | `npm start` on a server, behind HTTPS | The whole team |
+| Mac app | `npm run package:mac` builds `Folio.app` | One person, offline, data on the Mac |
+| Mac app, online | Start the app with `FOLIO_SERVER=https://…` | The team workspace in its own window |
+
+The Mac app is not signed or notarized: on another Mac, right-click it and choose Open the first time. It needs no sign-in, and its built-in server answers only the app's own window.
+
+## Configuration
+
+All settings are environment variables. The common ones:
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `PORT`, `HOST` | Where the server listens | `4010`, `127.0.0.1` |
+| `FOLIO_NAME` | Workspace name in the sidebar | `Folio` |
+| `FOLIO_DATA` | Folder for the database file | `./data` |
+| `FOLIO_SECURE`, `FOLIO_TRUST_PROXY` | Set both to `1` behind HTTPS | off |
+| `ANTHROPIC_API_KEY` | Turns the AI feature on | unset (AI off) |
+
+The full list is in [.env.example](.env.example).
+
+## Turning on AI
+
+Two options, neither of which sends a credential to the browser:
+
+1. **API key.** Set `ANTHROPIC_API_KEY` on the server, or paste a key in the Mac app, where it is stored in the system keychain.
+2. **Claude Code sign-in.** The Mac app can use the Claude Code sign-in already on that Mac, with no key.
+
+Details and the threat model are in [docs/AI.md](docs/AI.md).
+
+## Privacy model
+
+- Everything in a teamspace is visible to every member.
+- A person's Private section is visible to that person only. The server enforces this; the owner cannot read it either.
+- Viewers can read and comment, not edit.
+- Nothing is served without sign-in.
+
+The rules live in one function, `access` in [server/store.js](server/store.js), and are covered by the tests.
+
+## Your own content
+
+The repository ships a small sample workspace. To start from your own content, put it in `seed/`, which git ignores. The format is described in [docs/DATA.md](docs/DATA.md).
+
+## Development
 
 ```bash
 npm test
 ```
 
-## The Mac app
-
 ```bash
 npm run desktop
 ```
 
-```bash
-npm run package:mac
+```
+server/   accounts, storage, live updates, AI proxy   Node standard library + the Claude SDK
+web/      the editor and its pages                    plain JavaScript, no build step
+desktop/  the Mac app                                 Electron
+test/     tests of the access rules and the server
+docs/     spec, roadmap, function map, AI and data notes
 ```
 
-The second command writes `dist/Folio-darwin-<arch>/Folio.app`. The app is not signed or notarized, so on another Mac right-click it and choose Open the first time.
+## Status
 
-In the app there is no sign-in: it is your workspace on your Mac. The embedded server listens on this machine only and answers only the app's own window.
+Working today: everything listed under Features. Not built yet: formulas and rollups, per-page sharing and public links, drag-and-drop of blocks, file upload, and merging of simultaneous edits to the same block (the last save wins).
 
-## The AI feature
-
-Ask a question about the workspace, or have the open page rewritten and review the change before applying it. Two ways to power it, both keeping credentials out of the browser:
-
-1. **A Claude API key held by the server** (online) or **by the Mac keychain** (app). Default model `claude-opus-5-5`.
-2. **The Claude Code sign-in already on your Mac** (app only by default). No key at all.
-
-Details and the threat model: [docs/AI.md](docs/AI.md).
-
-## What can people see?
-
-- Everything in a teamspace is visible to every member.
-- Each person's **Private** section is visible to that person alone. The server enforces this; even the workspace owner cannot read it through the app.
-- Viewers can read and comment, not edit.
-
-These rules live in one function (`access` in [server/store.js](server/store.js)) and are covered by [test/server.test.mjs](test/server.test.mjs).
-
-## Your own content
-
-The repository ships a tiny sample workspace. To start from your own content, put it in `seed/` (ignored by git, never committed). See [docs/DATA.md](docs/DATA.md).
-
-## Layout
-
-```
-server/   accounts, storage, live updates, AI proxy   (Node standard library + the Claude SDK)
-web/      the editor and its pages                    (plain JavaScript, no build step)
-desktop/  the Mac app wrapper                         (Electron)
-test/     end-to-end tests of the rules above
-docs/     spec, roadmap, AI and data notes
-```
+- [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
+- [docs/ROADMAP.md](docs/ROADMAP.md): what comes next
+- [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md): how the behaviour was specified. Folio is a clean-room project: written from scratch from observed behaviour, with no code or assets from any other product.
