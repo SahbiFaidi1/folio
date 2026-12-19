@@ -58,7 +58,7 @@ Open http://127.0.0.1:4010. The first account you create owns the workspace. Eve
 
 | Where | How | For |
 |---|---|---|
-| Online | `npm start` on a server, behind HTTPS | The whole team |
+| Online | `docker compose up -d --build` in `deploy/` ([guide](docs/DEPLOY.md)): HTTPS and nightly backups included | The whole team |
 | Mac app | `npm run package:mac` builds `Folio.app` | One person, offline, data on the Mac |
 | Mac app, online | Start the app with `FOLIO_SERVER=https://…` | The team workspace in its own window |
 

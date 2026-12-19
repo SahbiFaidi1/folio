@@ -17,7 +17,7 @@ Each step is sized to be one pull request with its own tests.
 
 | # | Step | Why this order |
 |---|---|---|
-| 1 | **Deploy guide + container** (HTTPS reverse proxy, backups of the one database file) | Nothing else matters until the team can reach it |
+| 1 | **Off-server backups and monitoring** (the container, HTTPS and nightly local backups are done: [DEPLOY.md](DEPLOY.md)) | A lost server must not mean a lost workspace |
 | 2 | **Importer** (official export zip → `seed/`), **export** (Markdown/CSV/PDF) | Lets a team move in and, just as important, out |
 | 3 | **Deeper integrations**: write-back to Google Calendar, a Slack app with buttons, repeating calendar events (uploads and first integrations are done) | Needs an app registered with each service |
 | 4 | **Per-page permissions and guests** (share a page with named people; link sharing) | Extends the one access function; needs careful tests |

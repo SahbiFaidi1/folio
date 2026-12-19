@@ -21,7 +21,7 @@ Changes people make are stored as documents that override the seed by id, so the
 
 ## Backups
 
-Online: stop the server or use SQLite's online backup, then copy `data/folio.db` (plus the `-wal` file if present). That one file is the whole workspace state.
+Online: `node scripts/backup.mjs` writes a dated, checked copy of the database and the uploaded files while the server runs; `node scripts/restore.mjs <folder>` puts one back (stop the server first). The container setup does this nightly: see [DEPLOY.md](DEPLOY.md).
 
 ## Why workspace content is not in the repository
 

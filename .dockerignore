@@ -1,0 +1,16 @@
+# Nothing personal or local goes into the image.
+.git
+node_modules
+seed
+data
+backups
+dist
+desktop
+test
+docs
+deploy/.env
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm

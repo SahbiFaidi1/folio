@@ -1,0 +1,16 @@
+# HTTPS for Folio. Caddy gets and renews the certificate for FOLIO_DOMAIN by itself.
+{$FOLIO_DOMAIN} {
+	encode zstd gzip
+	# A little above the app's own upload limit (25 MB), so the app gives the clear error.
+	request_body {
+		max_size 30MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	reverse_proxy folio:4010 {
+		# Live updates and AI answers are streams: pass them on at once.
+		flush_interval -1
+	}
+}

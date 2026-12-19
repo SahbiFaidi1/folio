@@ -12,3 +12,4 @@ seed/
 dist/
 .DS_Store
 .claude/
+backups/

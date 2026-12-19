@@ -1,0 +1,52 @@
+# Folio online: the app, HTTPS in front of it, and a nightly backup.
+#   cp .env.example .env   (set FOLIO_DOMAIN)   then:   docker compose up -d --build
+name: folio
+services:
+  folio:
+    build: ..
+    restart: unless-stopped
+    environment:
+      FOLIO_SECURE: "1"
+      FOLIO_TRUST_PROXY: "1"
+      FOLIO_URL: "https://${FOLIO_DOMAIN:?Set FOLIO_DOMAIN in deploy/.env}"
+      FOLIO_NAME: "${FOLIO_NAME:-Folio}"
+      FOLIO_TZ: "${FOLIO_TZ:-Europe/Berlin}"
+      # AI: fill in one provider in .env, or leave all empty for AI off (docs/AI.md)
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      FOLIO_AI_BASE_URL: "${FOLIO_AI_BASE_URL:-}"
+      FOLIO_AI_KEY: "${FOLIO_AI_KEY:-}"
+      FOLIO_MODEL: "${FOLIO_MODEL:-}"
+    volumes:
+      - data:/data
+    # Only the HTTPS front can reach the app; it has no port on the internet itself.
+    expose: ["4010"]
+
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [folio]
+    environment:
+      FOLIO_DOMAIN: "${FOLIO_DOMAIN}"
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  backup:
+    build: ..
+    restart: unless-stopped
+    environment:
+      FOLIO_BACKUP_KEEP: "${FOLIO_BACKUP_KEEP:-14}"
+    volumes:
+      - data:/data
+      - ${FOLIO_BACKUP_DIR:-./backups}:/backups
+    # One copy shortly after start, then one every 24 hours.
+    command: ["sh", "-c", "sleep 60; while true; do node --disable-warning=ExperimentalWarning scripts/backup.mjs; sleep 86400; done"]
+    healthcheck: {disable: true}
+    user: "0:0"
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

@@ -179,6 +179,8 @@ export function createApp(opts = {}) {
       const url = new URL(req.url, 'http://x'); const p = decodeURIComponent(url.pathname);
       // The desktop app answers only requests addressed to this machine (blocks DNS-rebinding tricks).
       if (mode === 'desktop' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) throw new HttpError(403, 'Refused.');
+      // For monitoring: says only whether the server and its database answer.
+      if (p === '/healthz') {try {store.setting('health'); return send(res, 200, {ok: true})} catch {return send(res, 503, {ok: false})}}
       // Addresses other services call (calendar feeds, GitHub, the token API) carry their own secret.
       if (p.startsWith('/cal/') || p.startsWith('/hooks/') || p.startsWith('/api/v1/')) {
         if (await integrations.outside(req, res, url, ipOf(req), readRaw)) return;
