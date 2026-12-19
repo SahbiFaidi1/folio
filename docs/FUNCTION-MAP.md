@@ -92,9 +92,9 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 
 | Function | Code | Status |
 |---|---|---|
-| Ask panel, page and workspace questions, rewrite with preview and Apply | `ask`, `web/platform.js`, `server/ai.js` | Pass with AI off (clear message). Not run with a live key or sign-in |
+| Ask panel, page and workspace questions, rewrite with preview and Apply | `ask`, `web/platform.js`, `server/ai/` | Pass with AI off (clear message). Not run with a live key or sign-in |
 | Workspace search and page reading tools for the model | `search_workspace`, `read_page` | Not run |
-| Request limit, key never sent to the browser | `server/ai.js`, `server/index.js` | Unit (off path) |
+| Request limit, key never sent to the browser | `server/ai/`, `server/index.js` | Unit (off path, OpenAI-compatible path against a stand-in server, custom provider) |
 
 ## 8. Mac app
 

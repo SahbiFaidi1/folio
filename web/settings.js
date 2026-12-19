@@ -13,9 +13,8 @@ async function draw() {
   $('#whoami').textContent = desk ? 'This Mac. Your workspace is stored on this computer.' : `${me.email} · ${me.role}`;
   $('#name').value = me.name;
   const ai = j.ai || {};
-  $('#ai').innerHTML = ai.provider === 'api' ? `<b>On.</b> Using the Claude API (${esc(ai.model)}). The key is held by ${desk ? 'the Mac keychain' : 'the server'}; this page never receives it.`
-    : ai.provider === 'claude-cli' ? '<b>On.</b> Using the Claude sign-in already on this Mac. No key is stored.'
-    : desk ? '<b>Off.</b> Add a Claude API key below, or install and sign in to Claude Code on this Mac.' : '<b>Off.</b> The person running the server turns it on by setting <code>ANTHROPIC_API_KEY</code>.';
+  $('#ai').innerHTML = ai.provider ? `<b>On.</b> ${esc(ai.label)} (${esc(ai.model || '')}). ${ai.credential ? `The key is held by ${esc(ai.credential)}; this page never receives it.` : 'No key is stored.'}`
+    : desk ? '<b>Off.</b> Add a Claude API key below, or install and sign in to Claude Code on this Mac. Other providers are set with environment variables.' : '<b>Off.</b> The person running the server turns it on by choosing a provider: Claude, any OpenAI-compatible service, a local model, or their own engine.';
   $('#keyBox').hidden = !window.folioDesktop;
   $('#outH').hidden = $('#out').hidden = desk; $('#people').hidden = desk;
   if (desk) return;

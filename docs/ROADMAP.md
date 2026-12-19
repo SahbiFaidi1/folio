@@ -40,4 +40,4 @@ Each step is sized to be one pull request with its own tests.
 - Formulas and rollups display imported values; they are not recalculated.
 - No file upload yet; images come from imported content or by URL.
 - The Mac app is unsigned.
-- The AI path that uses the local Claude sign-in has been exercised up to the sign-in check only; the API-key path has not been run against the live API in this repository's tests (it needs a key).
+- The AI path that uses the local Claude sign-in has been exercised up to the sign-in check only; no provider has been run against a live service in this repository's tests (that needs a key); the OpenAI-compatible path is tested against a stand-in server.

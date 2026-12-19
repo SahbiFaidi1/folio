@@ -1,5 +1,5 @@
 // Folio server: static web app, accounts, document storage with live updates, and the AI proxy.
-// Node's standard library only (plus the Claude SDK in ai.js).
+// Node's standard library only (plus the Claude SDK in ai/providers/anthropic.js).
 import http from 'node:http';
 import {createReadStream, existsSync, statSync} from 'node:fs';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
 import {openStore, access} from './store.js';
 import {makeAuth} from './auth.js';
-import {makeAI} from './ai.js';
+import {makeAI} from './ai/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2'};
@@ -28,7 +28,7 @@ export function createApp(opts = {}) {
   const trustProxy = process.env.FOLIO_TRUST_PROXY === '1';
   const store = openStore(dataDir);
   const auth = makeAuth(store, {openSignup: process.env.FOLIO_OPEN_SIGNUP === '1'});
-  const ai = makeAI({mode, getApiKey: opts.getApiKey});
+  const ai = makeAI({mode, getApiKey: opts.getApiKey, env: opts.env, providers: opts.aiProviders});
   const localToken = mode === 'desktop' ? opts.localToken : null;
   if (mode === 'desktop' && !localToken) throw new Error('desktop mode needs a localToken');
 

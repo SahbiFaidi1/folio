@@ -24,7 +24,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 **AI**
 - Ask questions about a page or the whole workspace
 - Have a page rewritten and review the change before applying it
-- Powered by Claude, with the key kept on the server or in the Mac keychain
+- Works with any model provider: Claude, any OpenAI-compatible service, a local model, or your own engine
 
 ## Quick start
 
@@ -60,18 +60,27 @@ All settings are environment variables. The common ones:
 | `FOLIO_NAME` | Workspace name in the sidebar | `Folio` |
 | `FOLIO_DATA` | Folder for the database file | `./data` |
 | `FOLIO_SECURE`, `FOLIO_TRUST_PROXY` | Set both to `1` behind HTTPS | off |
-| `ANTHROPIC_API_KEY` | Turns the AI feature on | unset (AI off) |
+| `ANTHROPIC_API_KEY`, or `FOLIO_AI_BASE_URL` + `FOLIO_MODEL` | Turns the AI feature on | unset (AI off) |
 
 The full list is in [.env.example](.env.example).
 
 ## Turning on AI
 
-Two options, neither of which sends a credential to the browser:
+The AI engine is provider-neutral. Whichever you choose, the credential stays on the server and never reaches the browser.
 
-1. **API key.** Set `ANTHROPIC_API_KEY` on the server, or paste a key in the Mac app, where it is stored in the system keychain.
-2. **Claude Code sign-in.** The Mac app can use the Claude Code sign-in already on that Mac, with no key.
+| Provider | Set |
+|---|---|
+| Claude | `ANTHROPIC_API_KEY` (or paste a key in the Mac app, stored in the keychain) |
+| OpenAI, OpenRouter, Groq, Mistral, Gemini and other OpenAI-compatible services | `FOLIO_AI_BASE_URL`, `FOLIO_AI_KEY`, `FOLIO_MODEL` |
+| A local model (Ollama, LM Studio) | `FOLIO_AI_BASE_URL`, `FOLIO_MODEL` |
+| Claude Code sign-in on the Mac | nothing, in the Mac app |
+| Your own engine | `FOLIO_AI_PROVIDER=./my-engine.mjs` |
 
-Details and the threat model are in [docs/AI.md](docs/AI.md).
+```bash
+FOLIO_AI_BASE_URL=http://127.0.0.1:11434/v1 FOLIO_MODEL=llama3.1 npm start
+```
+
+A new engine is one file with one function. The contract, a template and the threat model are in [docs/AI.md](docs/AI.md).
 
 ## Privacy model
 
@@ -97,7 +106,7 @@ npm run desktop
 ```
 
 ```
-server/   accounts, storage, live updates, AI proxy   Node standard library + the Claude SDK
+server/   accounts, storage, live updates, AI engine  Node standard library; server/ai/providers/ holds one file per AI provider
 web/      the editor and its pages                    plain JavaScript, no build step
 desktop/  the Mac app                                 Electron
 test/     tests of the access rules and the server

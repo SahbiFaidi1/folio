@@ -1,7 +1,7 @@
 /* Folio editor — pages and databases.
    Seed data: data/pages.json, data/dbs.json, data/users.json (imported content, optional).
    Team edits live in the server's collections (pages, rows, dbs, comments) and override the seed by id. Host services come from platform.js.
-   Doc shapes (all written by this page and by Claude through the db tools):
+   Doc shapes (all written by this page and by the AI through the db tools):
      pages/<id>: {title, icon, cover, parent, parentType:'page'|'database'|null, content (Notion-flavoured markdown), deleted, prev (JSON string), updatedAt, by}
      rows/<id>:  {db, src (source index), title, icon, props (JSON string: {Prop: value}), deleted, order, updatedAt, by}
      dbs/<id>:   {title, icon, parent, inline, sources (JSON string: [{name, url, schema, views}]), deleted, updatedAt, by}
@@ -160,7 +160,7 @@ async function write(col, id, data) {
   const key = col + '/' + id; data = {...data, updatedAt: Date.now(), by: S.me || null};
   const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs;
   map.set(id, decode(col, data)); KIDS = null; refresh();
-  if (!S.db) {toast('Not saved: shared storage is not connected (sign in to Claude to edit).'); return}
+  if (!S.db) {toast('Not saved: shared storage is not connected (sign in to edit).'); return}
   const was = S.loc.get(id); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
   const want = par ? locOf(par) : data.space === 'Private' ? (was === 'owner' ? 'owner' : 'mine') : was || 'shared';
   S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want);
@@ -313,7 +313,7 @@ function pageView(v, id) {
   const cov = typeof p.cover === 'string' && /^img\/[\w./-]+$/.test(p.cover) ? p.cover : '';
   v.innerHTML = `${p.cover ? `<div class="cover">${cov ? `<img src="${esc(cov)}" alt="">` : ''}</div>` : ''}<div class="pg${p.cover ? ' has-cover' : ''}${p.full ? ' wide' : ''}"><div class="top-pad"></div>
    ${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" title="Change icon">${esc(iconOf(id))}</div>` : ''}
-   <div class="bar">${hasIcon(id) ? '' : `<button data-a="icon" data-id="${id}">☺ Add icon</button>`}<button data-a="cmt">💬 Add comment</button><button data-a="addsub" data-id="${id}">＋ Sub-page</button><button data-a="newdb" data-id="${id}">＋ Database</button><button data-a="ask" data-id="${id}">✦ Ask Claude</button><button data-a="move" data-id="${id}">↪ Move</button>${parseJ(S.ovPages.get(id)?.prev, []).length ? `<button data-a="hist" data-id="${id}">⟲ History</button>` : ''}<button data-a="del" data-id="${id}">🗑 Delete</button></div>
+   <div class="bar">${hasIcon(id) ? '' : `<button data-a="icon" data-id="${id}">☺ Add icon</button>`}<button data-a="cmt">💬 Add comment</button><button data-a="addsub" data-id="${id}">＋ Sub-page</button><button data-a="newdb" data-id="${id}">＋ Database</button><button data-a="ask" data-id="${id}">✦ Ask AI</button><button data-a="move" data-id="${id}">↪ Move</button>${parseJ(S.ovPages.get(id)?.prev, []).length ? `<button data-a="hist" data-id="${id}">⟲ History</button>` : ''}<button data-a="del" data-id="${id}">🗑 Delete</button></div>
    <h1 class="ttl" contenteditable="true" spellcheck="true" id="ttl">${esc(title || '')}</h1>
    ${r ? propsPanel(id) : ''}
    <div id="body"></div>
@@ -384,7 +384,7 @@ function cell(r, n, s) {
 function dbPage(v, id) {
   const m = dbMeta(id);
   setEdited(S.ovDbs.get(id));
-  v.innerHTML = `<div class="pg wide"><div class="top-pad" style="height:60px"></div>${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" style="font-size:40px">${esc(iconOf(id))}</div>` : ''}<h1 class="ttl" contenteditable="true" id="ttl">${esc(m.title || '')}</h1><div class="bar"><button data-a="addprop" data-db="${id}">＋ Property</button><button data-a="addview" data-db="${id}">＋ View</button><button data-a="ask" data-id="${id}">✦ Ask Claude</button><button data-a="move" data-id="${id}">↪ Move</button><button data-a="del" data-id="${id}">🗑 Delete</button></div><div id="dbm"></div></div>`;
+  v.innerHTML = `<div class="pg wide"><div class="top-pad" style="height:60px"></div>${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" style="font-size:40px">${esc(iconOf(id))}</div>` : ''}<h1 class="ttl" contenteditable="true" id="ttl">${esc(m.title || '')}</h1><div class="bar"><button data-a="addprop" data-db="${id}">＋ Property</button><button data-a="addview" data-db="${id}">＋ View</button><button data-a="ask" data-id="${id}">✦ Ask AI</button><button data-a="move" data-id="${id}">↪ Move</button><button data-a="del" data-id="${id}">🗑 Delete</button></div><div id="dbm"></div></div>`;
   const t = $('#ttl'); t.addEventListener('keydown', e => {if (e.key === 'Enter') {e.preventDefault(); t.blur()}});
   t.addEventListener('blur', () => {const nt = t.textContent.trim(); if (nt !== m.title) saveDb(id, x => x.title = nt)});
   mountDb($('#dbm'), id, {inline: false});
@@ -627,7 +627,7 @@ function openSearch() {
 }
 const closeOv = () => {const o = $('#ov'); o.style.display = 'none'; o.innerHTML = ''};
 
-/* ---------- Ask Claude ---------- */
+/* ---------- Ask AI ---------- */
 let aiAbort = null;
 function plain(id, max = 14000) {
   const k = kindOf(id); if (!k) return null;
@@ -649,7 +649,7 @@ async function ask() {
       if (!cur || kindOf(cur) === 'db') {out.textContent = 'Open a page first, then choose "Edit this page".'; return}
       const p = page(cur) || {};
       const res = await sample.json(`You edit pages of a team wiki. Pages are written in extended Markdown (markdown plus tags like <page url="…">Title</page>, <database …>, <callout icon="…">, <columns><column>, <details><summary>, <span color="…">). Keep every existing <page>/<database>/<mention-*> tag and fact unless the request says to remove it. Return JSON {"content": "<the complete new page content>", "summary": "<one sentence on what changed>"}.\n\nPage title: ${titleOf(cur)}\nRequest: ${q}\n\nCurrent content:\n${p.content || ''}`, {signal: aiAbort.signal, modelTier: 'default'});
-      if (!res || typeof res.content !== 'string') {out.textContent = 'Claude did not return a page. Try rephrasing.'; return}
+      if (!res || typeof res.content !== 'string') {out.textContent = 'The AI did not return a page. Try rephrasing.'; return}
       out.textContent = '✎ ' + (res.summary || 'Proposed edit'); const pv = document.createElement('div'); pv.style.cssText = 'border:1px dashed var(--line);border-radius:8px;padding:10px;margin:8px 0;max-height:260px;overflow:auto;white-space:normal'; out.append(pv); renderContent(pv, res.content);
       const bar = document.createElement('div'); bar.className = 'bar'; bar.innerHTML = '<button class="btn pri">Apply to page</button><button class="btn">Discard</button>'; out.append(bar);
       const [ap, dc] = bar.querySelectorAll('button');
@@ -667,7 +667,7 @@ async function ask() {
       ]
     });
     out.textContent = r.text || out.textContent;
-  } catch (e) {out.textContent = e?.code === 'not_granted' ? (e.message || 'Claude access was not granted.') : e?.code === 'rate_limited' ? 'Claude is busy — try again in a minute.' : 'Something went wrong: ' + (e?.message || e)}
+  } catch (e) {out.textContent = e?.code === 'not_granted' ? (e.message || 'AI access was not granted.') : e?.code === 'rate_limited' ? (e.message || 'The AI is busy. Try again in a minute.') : 'Something went wrong: ' + (e?.message || e)}
 }
 
 /* ---------- block editor (pages are always editable, Notion-style) ----------
@@ -1113,7 +1113,7 @@ function cmHtml(t) {
   return s.replace(/\n/g, '<br>');
 }
 function cmWrite(id, data) {
-  if (!S.db) {toast('Not saved: sign in to Claude to comment.'); return}
+  if (!S.db) {toast('Not saved: sign in to comment.'); return}
   const doc = {...(S.comments.get(id) || {}), ...data}; delete doc.id; S.comments.set(id, {...doc, id}); drawComments(); paintComments(); updCmBtn();
   const loc = locOf(doc.page); return S.db.doc(colPath('comments', loc === 'mine' && !S.me ? 'owner' : loc) + '/' + id).set(doc).catch(e => toast('Could not save the comment: ' + (e && e.message || 'refused') + '. You may only have view access.'));
 }
@@ -1199,7 +1199,7 @@ function colMenu(anchor, dbId, p) {
   pop.onclick = e => {const o = e.target.closest('[data-x]'); if (!o) return; const x = o.dataset.x; pop.onclick = null; closePop();
     if (x === 'asc' || x === 'desc') st.sort = {p, dir: x === 'asc' ? 1 : -1}; if (x === 'nosort') st.sort = null;
     if (x === 'filter') {st.f = {p, q: ''}; LS.set('vs', S.vs); redrawDb(dbId); setTimeout(() => filterPop(document.querySelector(`.dbw [data-a=filter][data-db="${dbId}"]`) || anchor, dbId), 50); return}
-    if (x === 'hide') {if (confirm(`Delete the property "${label(key, s)}" from this database? Its values stay in the data and can be restored by Claude.`)) saveDb(dbId, d => {d.sources[st.src].schema[key].hidden = true})}
+    if (x === 'hide') {if (confirm(`Delete the property "${label(key, s)}" from this database? Its values stay in the data and can be restored later.`)) saveDb(dbId, d => {d.sources[st.src].schema[key].hidden = true})}
     LS.set('vs', S.vs); redrawDb(dbId)};
 }
 const redrawDb = dbId => {for (const m of mounted) if (m.el.isConnected && m.dbId === dbId) {m.drawTabs?.(); m.draw()}};
@@ -1275,7 +1275,7 @@ wireEditor(); $('#cp').addEventListener('click', cpClick); $('#cp').addEventList
 $('#bNew').onclick = () => newPage(null, 'page', 'Private');
 $('#menu').onclick = () => $('#app').classList.toggle('open');
 $('#bFav').onclick = () => {if (!S.cur || S.cur === 'trash') return; S.favs = S.favs.includes(S.cur) ? S.favs.filter(x => x !== S.cur) : [S.cur, ...S.favs]; LS.set('favs', S.favs); drawTree(); crumbs()};
-$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id (for Claude)</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>'}`); pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
+$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>'}`); pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
 const openAi = () => {$('#ai').style.display = 'flex'; $('#fab').style.display = 'none'; $('#aiQ').focus()};
 $('#fab').onclick = openAi; $('#aiX').onclick = () => {$('#ai').style.display = 'none'; $('#fab').style.display = ''};
 $('#aiF').addEventListener('submit', e => {e.preventDefault(); ask()});
