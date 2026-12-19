@@ -19,7 +19,7 @@ Each step is sized to be one pull request with its own tests.
 |---|---|---|
 | 1 | **Deploy guide + container** (HTTPS reverse proxy, backups of the one database file) | Nothing else matters until the team can reach it |
 | 2 | **Importer** (official export zip → `seed/`), **export** (Markdown/CSV/PDF) | Lets a team move in and, just as important, out |
-| 3 | **File uploads** (images, attachments; size limits, type checks, private files stay private) | Most-missed gap in daily use |
+| 3 | **Deeper integrations**: write-back to Google Calendar, a Slack app with buttons, repeating calendar events (uploads and first integrations are done) | Needs an app registered with each service |
 | 4 | **Per-page permissions and guests** (share a page with named people; link sharing) | Extends the one access function; needs careful tests |
 | 5 | **Real-time co-editing** (per-block operations, presence, cursors) | Today two people in the same block overwrite each other |
 | 6 | **Computed properties**: formulas, rollups, real two-way relations | Needs an expression evaluator |
@@ -38,6 +38,6 @@ Each step is sized to be one pull request with its own tests.
 - Two people typing in the same page at once: the later save wins for that page.
 - The Mac app and the online workspace are separate stores.
 - Formulas and rollups display imported values; they are not recalculated.
-- No file upload yet; images come from imported content or by URL.
+- Uploads are stored on the server's disk; there is no object-storage option yet.
 - The Mac app is unsigned.
 - The AI path that uses the local Claude sign-in has been exercised up to the sign-in check only; no provider has been run against a live service in this repository's tests (that needs a key); the OpenAI-compatible path is tested against a stand-in server.

@@ -126,6 +126,11 @@ window.claude = {
     if (name === 'user') return user;
     if (name === 'sample') return (await ME).ai?.provider ? sample : null;
     return null;
+  },
+  // Sends a file to the server. A private file can be opened by the person who uploaded it and nobody else.
+  async upload(file, isPrivate) {
+    const r = await fetch(`/api/files?name=${encodeURIComponent(file.name || 'file')}${isPrivate ? '&private=1' : ''}`, {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/octet-stream'}, body: file});
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'refused'); return j;
   }
 };
 // The name in the corner opens Settings (people, AI, sign out).

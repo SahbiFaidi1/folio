@@ -1,13 +1,13 @@
 // Storage: one SQLite file (node:sqlite, no native dependencies).
 // Documents live in collections addressed by a path, exactly as the web client asks for them:
-//   pages | rows | dbs | comments                    shared with every member
+//   pages | rows | dbs | comments | library          shared with every member (library: saved templates and fonts)
 //   data/users/<userId>/lists/<collection>            private to that one person
 //   owner<collection>                                 private to the workspace owner
 import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync} from 'node:fs';
 import path from 'node:path';
 
-const COLS = new Set(['pages', 'rows', 'dbs', 'comments']);
+const COLS = new Set(['pages', 'rows', 'dbs', 'comments', 'library']);
 
 export function openStore(dataDir) {
   mkdirSync(dataDir, {recursive: true});

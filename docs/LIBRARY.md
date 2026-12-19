@@ -27,6 +27,10 @@ Everything a new page or database can start from lives in one file, [`web/librar
 - Embedded frames are sandboxed, get no referrer, and are only created for addresses matched by the list. An unknown link is never framed.
 - Covers and fonts are applied from the list by key; nothing a person types is used as CSS.
 
-## Not included
+## Your own
 
-Photo covers and custom font files need file upload, which is on the [roadmap](ROADMAP.md). Two-way integrations (Slack, Google Calendar sync, GitHub) need a server-side connection per service and are also on the roadmap; embeds only display content.
+- **Photo covers:** Change cover → Upload a photo.
+- **Fonts:** Font menu → Upload a font file (.woff2, .woff, .ttf, .otf). It appears for the whole team. Only upload fonts you have a licence to use.
+- **Templates:** page menu (•••) → Save as template. Everyone in the workspace can then start a page from it, so the page's text becomes visible to the team.
+
+Uploads and connections to other services are described in [INTEGRATIONS.md](INTEGRATIONS.md).

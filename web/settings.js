@@ -17,10 +17,11 @@ async function draw() {
     : desk ? '<b>Off.</b> Add a Claude API key below, or install and sign in to Claude Code on this Mac. Other providers are set with environment variables.' : '<b>Off.</b> The person running the server turns it on by choosing a provider: Claude, any OpenAI-compatible service, a local model, or their own engine.';
   $('#keyBox').hidden = !window.folioDesktop;
   $('#outH').hidden = $('#out').hidden = desk; $('#people').hidden = desk;
-  if (desk) return;
+  if (desk) return drawInteg(true);
   const {users} = await call('GET', '/api/users'); const own = me.role === 'owner';
   $('#users').innerHTML = users.map(u => `<div class="row"><span class="grow">${esc(u.name)}${u.email ? ` <span class="mut">${esc(u.email)}</span>` : ''}</span>${own && u.role !== 'owner' ? `<select data-role="${esc(u.id)}" aria-label="Role of ${esc(u.name)}"><option value="member"${u.role === 'member' ? ' selected' : ''}>Member</option><option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>Viewer</option></select><button class="danger" data-rm="${esc(u.id)}" data-n="${esc(u.name)}">Remove</button>` : `<span class="mut">${esc(u.role)}</span>`}</div>`).join('');
   $('#owner').hidden = !own;
+  drawInteg(own);
   if (own) {const {invites} = await call('GET', '/api/admin/invites'); $('#invites').innerHTML = invites.map(i => `<div class="row"><code class="grow">${esc(i.code)}</code><span class="mut">${esc(i.role)}</span><button data-drop="${esc(i.code)}">Cancel</button></div>`).join('')}
 }
 $('#saveName').onclick = () => call('POST', '/api/profile', {name: $('#name').value}).then(draw, fail);
@@ -33,6 +34,47 @@ document.addEventListener('click', e => {
   const d = e.target.dataset || {};
   if (d.drop) call('DELETE', '/api/admin/invites?code=' + encodeURIComponent(d.drop)).then(draw, fail);
   if (d.rm && confirm(`Remove ${d.n}? They lose access; their private pages stay stored but nobody else can open them.`)) call('POST', '/api/admin/remove', {id: d.rm}).then(draw, fail);
+});
+
+/* ---------- integrations (owner) ---------- */
+const KIND = {feed: 'Calendar out', ics: 'Calendar in', hook: 'Notifications', github: 'GitHub', token: 'API token'};
+const HINT = {
+  feed: 'You get a secret address. Add it in your calendar app under "Add calendar → From URL". Anyone who has the address can see the dated rows of that database. Calendar apps refresh on their own schedule, often every few hours.',
+  ics: 'Paste the calendar\'s .ics address (in Google Calendar: Settings → the calendar → "Secret address in iCal format"). Events become rows and are refreshed every 15 minutes. A repeating event arrives as its first date only. Changes you make to those rows here are not sent back to the calendar.',
+  slack: 'Paste a Slack "incoming webhook" address for the channel. A short line is posted when a shared page, row or comment changes. Page text is never sent, only titles and comments.',
+  json: 'A signed JSON message is sent to your address when something shared changes. Check the X-Folio-Signature header with the secret you get.',
+  github: 'You get an address and a secret to paste under the repository\'s Settings → Webhooks (content type: application/json; events: Issues and Pull requests). A "GitHub" page with a database is created. The server must be reachable from the internet.',
+  token: 'A token lets a script or a tool like Zapier read shared pages and databases and add rows and pages through /api/v1. It never reaches private pages.',
+};
+let integ = null;
+function drawForm() {
+  const k = $('#ik').value; const dbs = (integ?.databases || []).filter(d => d.dated).map(d => `<option value="${esc(d.id)}">${esc(d.title)}</option>`).join('');
+  const db = `<select id="idb" aria-label="Database">${dbs || '<option value="">No database with a date property yet</option>'}</select>`;
+  $('#iform').innerHTML = (k === 'feed' ? db : k === 'ics' ? db + '<input id="iurl" placeholder="https://… .ics address" aria-label="Calendar address">' : k === 'slack' || k === 'json' ? '<input id="iurl" placeholder="https://…" aria-label="Address">' : k === 'token' ? '<select id="irole" aria-label="What the token may do"><option value="member">Read and add</option><option value="viewer">Read only</option></select><input id="iname" placeholder="What is it for?" aria-label="Name">' : '') + '<button id="iadd" class="pri">Connect</button>';
+  $('#ihint').textContent = HINT[k];
+}
+async function drawInteg(own) {
+  $('#integ').hidden = !own; if (!own) return;
+  integ = await call('GET', '/api/integrations');
+  const when = t => t ? new Date(t).toLocaleString() : 'never';
+  $('#conns').innerHTML = integ.connections.map(c => `<div class="row"><span class="grow"><b>${esc(c.kind === 'hook' ? (c.type === 'slack' ? 'Slack' : 'Webhook') : KIND[c.kind])}</b> ${esc(c.name || c.dbTitle || c.host || '')} <span class="mut">${esc(c.kind === 'ics' ? `${c.host} · ${c.error ? 'problem: ' + c.error : (c.count ?? 0) + ' events'} · checked ${when(c.last)}` : c.kind === 'hook' ? c.host + ' · ' + c.events.join(', ') : c.kind === 'token' ? (c.role === 'viewer' ? 'read only' : 'read and add') + ' · last used ' + when(c.lastUsed) : c.kind === 'github' ? 'into “' + c.dbTitle + '”' : '')}</span></span>${c.kind === 'ics' ? `<button data-isync="${esc(c.id)}">Sync now</button>` : ''}${c.kind === 'hook' ? `<button data-itest="${esc(c.id)}">Send a test</button>` : ''}<button class="danger" data-idrop="${esc(c.id)}">Disconnect</button></div>`).join('') || '<p class="mut">Nothing connected yet.</p>';
+  drawForm();
+}
+$('#ik').onchange = () => {$('#isecret').hidden = true; drawForm()};
+document.addEventListener('click', async e => {
+  const d = e.target.dataset || {}; $('#err').textContent = '';
+  try {
+    if (e.target.id === 'iadd') {
+      const k = $('#ik').value; const body = k === 'slack' || k === 'json' ? {kind: 'hook', type: k, url: $('#iurl').value.trim()} : {kind: k, db: $('#idb')?.value, url: $('#iurl')?.value.trim(), role: $('#irole')?.value, name: $('#iname')?.value};
+      const r = await call('POST', '/api/integrations', body); const base = integ.baseUrl || location.origin; const line = (label, v) => `<div><span class="mut">${label}</span><br><code>${esc(v)}</code></div>`;
+      const shown = [r.path && line(k === 'github' ? 'Payload URL' : 'Calendar address', base + r.path), r.secret && line('Secret', r.secret), r.token && line('Token', r.token)].filter(Boolean).join('');
+      $('#isecret').innerHTML = shown ? `<b>Copy this now. It is not shown again.</b>${shown}` : `<b>Connected.</b>${r.total != null ? ` ${r.total} events brought in.` : ''}`; $('#isecret').hidden = false;
+      await drawInteg(true);
+    }
+    if (d.isync) {const r = await call('POST', '/api/integrations/sync?id=' + encodeURIComponent(d.isync)); $('#isecret').innerHTML = `<b>Synced.</b> ${r.added} added, ${r.changed} changed, ${r.removed} removed.`; $('#isecret').hidden = false; await drawInteg(true)}
+    if (d.itest) {await call('POST', '/api/integrations/test?id=' + encodeURIComponent(d.itest)); $('#isecret').innerHTML = '<b>Test sent.</b> The service accepted it.'; $('#isecret').hidden = false}
+    if (d.idrop && confirm('Disconnect? Its address or token stops working at once.')) {await call('DELETE', '/api/integrations?id=' + encodeURIComponent(d.idrop)); await drawInteg(true)}
+  } catch (x) {fail(x)}
 });
 draw().catch(fail);
 }

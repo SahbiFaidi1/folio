@@ -33,7 +33,8 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Icon library with search (320) | `iconPick`, `library.js` | Pass |
 | Font per page (13) and small text | `fontPick`, `library.js` | Pass |
 | Page templates (14) | `tplPick`, `library.js` | Pass |
-| Upload a photo cover, permanent delete from Trash | | Missing |
+| Upload a photo cover; upload fonts; save a page as a team template | `coverPick`, `fontPick`, `saveAsTemplate`, `server/files.js` | Pass (cover and template in the browser); font upload Not run in the browser |
+| Permanent delete from Trash | | Missing |
 
 ## 3. Editor
 
@@ -51,7 +52,8 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Columns, tables, toggles, images, equations, embeds render | `renderContent`, `toHtml`, `texHtml` | Pass (render); creating columns and tables from the menu is Missing |
 | Autosave with "Saved" indicator | `changed`, `flushSave`, `savePage` | Pass |
 | Embed block: a link from 14 known services shown in place | `/embed`, `LIB.embedSrc`, `toHtml` | Pass (YouTube link added from the menu and framed); Unit (address matching). The services themselves were not loaded. |
-| Drag a block to another position, multi-block selection, undo across blocks, image and file upload | | Missing |
+| Image and file upload (`/image`, `/file`), private files stay with their uploader | `server/files.js`, `uploadFor` | Unit (types, privacy, limits); Pass (uploaded picture shown as cover, image and file link) |
+| Drag a block to another position, multi-block selection, undo across blocks | | Missing |
 
 ## 4. Databases
 
@@ -93,6 +95,19 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Settings: rename yourself, people list, invite codes, sign out | `web/settings.js` | Pass (page loads, roles and removal over the API) |
 | Per-page sharing with selected people, guests, public links, page locks | | Missing |
 | Two people typing in the same block at once | last save wins | Missing (no merge) |
+
+## 6b. Integrations
+
+| Function | Code | Status |
+|---|---|---|
+| Calendar out (.ics feed per database) | `server/integrations/calendar.js` | Unit; Pass (created in Settings, fetched, revoked) |
+| Calendar in (.ics address → rows, timer) | `calendar.js`, `net.js` | Unit against a stand-in calendar |
+| Slack and signed webhooks on shared changes | `hooks.js` | Unit against a stand-in receiver |
+| GitHub issues and pull requests → database | `github.js` | Unit with signed stand-in calls |
+| API tokens and `/api/v1` | `integrations/index.js` | Unit |
+| Settings → Integrations screen | `web/settings.js` | Pass (calendar out); other kinds Not run in the browser |
+| Real Slack, GitHub, Google Calendar, Zapier | | Not run |
+| Write-back to Google Calendar, Slack app with buttons, repeating events | | Missing |
 
 ## 7. AI
 

@@ -34,6 +34,23 @@
     </div>
   </div>
 
+  <div id="integ" hidden>
+    <h2>Integrations</h2>
+    <p class="mut">Connect the shared part of the workspace to other services. Private pages are never included. Each secret is shown once, when you create the connection.</p>
+    <div id="conns"></div>
+    <div class="bar"><select id="ik" aria-label="Kind of connection">
+      <option value="feed">Calendar out: show a database in Google Calendar, Apple Calendar or Outlook</option>
+      <option value="ics">Calendar in: bring a calendar's events into a database</option>
+      <option value="slack">Slack: post changes to a channel</option>
+      <option value="json">Webhook: send changes to Zapier, Make, n8n or your own code</option>
+      <option value="github">GitHub: issues and pull requests as a database</option>
+      <option value="token">API token: let a script or another tool read and add content</option>
+    </select></div>
+    <div id="iform" class="bar"></div>
+    <p class="mut" id="ihint"></p>
+    <div id="isecret" hidden style="border:1px solid var(--line2,#8884);border-radius:6px;padding:10px;margin:8px 0;overflow-wrap:anywhere"></div>
+  </div>
+
   <h2 id="outH">Session</h2>
   <button id="out">Sign out</button>
   <div class="err" id="err" role="alert"></div>

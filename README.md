@@ -8,6 +8,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - Block editor: headings, lists, to-dos, quotes, callouts, code, dividers, toggles, sub-pages
 - `/` menu and Markdown-style shortcuts (`#`, `-`, `[]`, `>`, `---`)
 - Icons, covers, full width, duplicate, move, trash and restore, version history
+- Upload images, files and photo covers; files on private pages stay private
 - Embeds: a link from YouTube, Figma, Google Docs, Loom, Miro and nine other services is shown in place
 - Search across titles, text and database rows (`Cmd/Ctrl+K`)
 
@@ -18,7 +19,8 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 
 **Ready-made libraries** ([what is included and how to add your own](docs/LIBRARY.md))
 - 13 fonts per page, 36 covers, 320 searchable icons
-- 14 page templates: meeting notes, project brief, weekly plan, product spec and more
+- 14 page templates: meeting notes, project brief, weekly plan, product spec and more, plus any page saved as a team template
+- Upload your own font files for the whole team
 - 12 ready-made databases with their views: tasks, projects, content calendar, contacts, roadmap and more
 
 **Team**
@@ -26,6 +28,12 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - Teamspaces visible to everyone, plus a Private section per person
 - Comments with replies and resolve
 - Live updates: other people's changes appear without a reload
+
+**Integrations** ([setup and safety notes](docs/INTEGRATIONS.md))
+- Calendar both ways: subscribe to a database from Google, Apple or Outlook calendars, and bring any calendar's events in as rows
+- Slack notifications and signed webhooks for Zapier, Make, n8n
+- GitHub issues and pull requests as a database
+- API tokens for scripts
 
 **AI**
 - Ask questions about a page or the whole workspace
@@ -63,6 +71,8 @@ All settings are environment variables. The common ones:
 | Variable | Purpose | Default |
 |---|---|---|
 | `PORT`, `HOST` | Where the server listens | `4010`, `127.0.0.1` |
+| `FOLIO_URL` | Public address, used in links sent to other services | unset |
+| `FOLIO_MAX_UPLOAD_MB` | Largest upload | `25` |
 | `FOLIO_NAME` | Workspace name in the sidebar | `Folio` |
 | `FOLIO_DATA` | Folder for the database file | `./data` |
 | `FOLIO_SECURE`, `FOLIO_TRUST_PROXY` | Set both to `1` behind HTTPS | off |

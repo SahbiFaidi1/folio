@@ -1,4 +1,4 @@
-// Folio server: static web app, accounts, document storage with live updates, and the AI proxy.
+// Folio server: static web app, accounts, document storage with live updates, uploads, integrations, and the AI proxy.
 // Node's standard library only (plus the Claude SDK in ai/providers/anthropic.js).
 import http from 'node:http';
 import {createReadStream, existsSync, statSync} from 'node:fs';
@@ -8,6 +8,8 @@ import {timingSafeEqual} from 'node:crypto';
 import {openStore, access} from './store.js';
 import {makeAuth} from './auth.js';
 import {makeAI} from './ai/index.js';
+import {makeFiles} from './files.js';
+import {makeIntegrations} from './integrations/index.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2'};
@@ -35,6 +37,7 @@ export function createApp(opts = {}) {
   const streams = new Set();   // open live-update connections: {res, user}
   const attempts = new Map();  // sign-in attempts per address
   const aiUse = new Map();     // AI requests per person
+  const uploads = new Map();   // uploads per person
 
   const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => {const i = c.indexOf('='); return i < 0 ? ['', ''] : [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1).trim())]}));
   const ipOf = req => (trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '';
@@ -52,6 +55,11 @@ export function createApp(opts = {}) {
     return ++e.n > max;
   }
   const send = (res, status, body, headers = {}) => {const s = JSON.stringify(body); res.writeHead(status, {'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...headers}); res.end(s)};
+  async function readRaw(req, max) {
+    let n = 0; const chunks = [];
+    for await (const c of req) {n += c.length; if (n > max) throw new HttpError(413, 'Too large.'); chunks.push(c)}
+    return Buffer.concat(chunks);
+  }
   async function readJson(req) {
     let n = 0; const chunks = [];
     for await (const c of req) {n += c.length; if (n > MAX_BODY) throw new HttpError(413, 'Too large.'); chunks.push(c)}
@@ -67,6 +75,9 @@ export function createApp(opts = {}) {
     const line = `data: ${JSON.stringify({col, id, data})}\n\n`;
     for (const s of streams) if (access(s.user, col).read) s.res.write(line);
   }
+  const files = makeFiles(store, dataDir, opts.env);
+  const integrations = makeIntegrations({store, seedDir, publish, nameOf: id => auth.byId(id)?.name || null, env: opts.env, request: opts.request});
+
   // When someone's role changes or they are removed, their open connections must not keep the old rights.
   function kick(userId) {for (const s of [...streams]) if (s.user.id === userId) {s.res.end(); streams.delete(s)}}
 
@@ -113,7 +124,7 @@ export function createApp(opts = {}) {
       if (!/^[A-Za-z0-9_-]{1,80}$/.test(b.id || '')) throw new HttpError(400, 'Bad id.');
       if (m === 'DELETE') {store.del(b.col, b.id); publish(b.col, b.id, null); return send(res, 200, {ok: true})}
       if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw new HttpError(400, 'Bad document.');
-      store.put(b.col, b.id, b.data, user.id); publish(b.col, b.id, b.data); return send(res, 200, {ok: true});
+      store.put(b.col, b.id, b.data, user.id); publish(b.col, b.id, b.data); integrations.onChange(b.col, b.id, b.data, user.id); return send(res, 200, {ok: true});
     }
     if (p === '/api/events' && m === 'GET') {
       res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'});
@@ -130,6 +141,24 @@ export function createApp(opts = {}) {
       const ac = new AbortController(); res.on('close', () => {if (!res.writableEnded) ac.abort()});
       await ai.run(body, (event, data) => {if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)}, ac.signal);
       return res.end();
+    }
+
+    // Uploads. The body is the file itself; a file marked private is served to its uploader only.
+    if (p === '/api/files' && m === 'POST') {
+      if (user.role === 'viewer') throw new HttpError(403, 'You only have view access.');
+      if (limited(uploads, user.id, 120, 6e5)) throw new HttpError(429, 'Too many uploads. Wait a few minutes.');
+      if (Number(req.headers['content-length']) > files.maxBytes) throw new HttpError(413, `The file is larger than ${files.maxBytes / 1048576} MB.`);
+      const bytes = await readRaw(req, files.maxBytes);
+      return send(res, 200, files.add(user, url.searchParams.get('name'), bytes, url.searchParams.get('private') === '1'));
+    }
+    if (p === '/api/files' && m === 'DELETE') {
+      const f = files.get(url.searchParams.get('id')); if (!files.mayDelete(user, f)) throw new HttpError(404, 'Not found.');
+      files.remove(f); return send(res, 200, {ok: true});
+    }
+    // Connections to other services: the owner's to manage.
+    if (p.startsWith('/api/integrations')) {
+      if (user.role !== 'owner') throw new HttpError(403, 'Only the workspace owner can do this.');
+      const out = await integrations.admin(req, url, user, readJson); if (out) return send(res, 200, out);
     }
 
     // Owner only from here: people and invitations.
@@ -150,6 +179,11 @@ export function createApp(opts = {}) {
       const url = new URL(req.url, 'http://x'); const p = decodeURIComponent(url.pathname);
       // The desktop app answers only requests addressed to this machine (blocks DNS-rebinding tricks).
       if (mode === 'desktop' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) throw new HttpError(403, 'Refused.');
+      // Addresses other services call (calendar feeds, GitHub, the token API) carry their own secret.
+      if (p.startsWith('/cal/') || p.startsWith('/hooks/') || p.startsWith('/api/v1/')) {
+        if (await integrations.outside(req, res, url, ipOf(req), readRaw)) return;
+        throw new HttpError(404, 'Not found.');
+      }
       const user = userOf(req);
       if (p.startsWith('/api/')) return await api(req, res, url, user);
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Not allowed.');
@@ -158,6 +192,10 @@ export function createApp(opts = {}) {
       if (!user) {
         if (p === '/' || p.endsWith('.html')) {res.writeHead(302, {Location: '/login.html'}); return res.end()}
         throw new HttpError(401, 'Sign in first.');
+      }
+      if (p.startsWith('/files/')) {
+        const f = files.get(p.slice(7)); if (!files.mayRead(user, f)) throw new HttpError(404, 'Not found.');
+        return files.serve(res, f);
       }
       if (p.startsWith('/data/') || p.startsWith('/img/')) {
         const f = inside(seedDir, p.slice(1));
@@ -176,6 +214,6 @@ export function createApp(opts = {}) {
       send(res, e.status || 500, {error: e.status ? e.message : 'Something went wrong.'});
     }
   });
-  server.on('close', () => {for (const s of streams) s.res.end(); store.close()});
-  return {server, store, auth, ai};
+  server.on('close', () => {integrations.close(); for (const s of streams) s.res.end(); store.close()});
+  return {server, store, auth, ai, files, integrations};
 }

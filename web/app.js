@@ -26,6 +26,7 @@ const S = {
   open: new Set(LS.get('open', [])), favs: LS.get('favs', []), recent: LS.get('recent', []),
   loc: new Map() // id -> 'shared' | 'mine' (only you) | 'owner' (workspace owner only)
 };
+const FILE_RE = /^files\/[A-Za-z0-9_-]{22}$/;
 const colPath = (col, loc) => loc === 'mine' && S.me ? `data/users/${S.me}/lists/${col}` : loc === 'owner' ? 'owner' + col : col;
 const locOf = id => {let x = id, n = 0; while (x && n++ < 40) {if (S.loc.has(x)) return S.loc.get(x); x = parentOf(x)} return 'shared'};
 const isPrivate = id => locOf(id) !== 'shared';
@@ -127,7 +128,7 @@ function toHtml(md) {
     .replace(/<column[^>]*>/g, '\n\n<div>\n\n').replace(/<\/column>/g, '\n\n</div>\n\n')
     .replace(/<\/summary>/g, '</summary>\n\n').replace(/<\/details>/g, '\n\n</details>\n\n')
     .replace(/<image\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/image>)/g, (m, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); if (!/^img\/[\w./-]+$/.test(u)) return m; const cap = (t || '').replace(/<[^>]+>/g, '').trim(); return `\n\n<figure class="nimg"><img src="${esc(u)}" alt="${esc(cap)}" loading="lazy">${cap ? `<figcaption>${esc(cap)}</figcaption>` : ''}</figure>\n\n`})
-    .replace(/<(image|file|pdf|video|audio|embed)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); const lab = (t || '').replace(/<[^>]+>/g, '').trim() || (k === 'image' ? 'Image' : k.toUpperCase()); return u.startsWith('https://') ? `<a class="file" data-kind="${k}" href="${esc(u)}">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</a>` : `<span class="file">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</span>`})
+    .replace(/<(image|file|pdf|video|audio|embed)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); const lab = (t || '').replace(/<[^>]+>/g, '').trim() || (k === 'image' ? 'Image' : k.toUpperCase()); if (FILE_RE.test(u)) return k === 'image' ? `<img src="${u}" alt="${esc(lab)}">` : `<a class="file" data-kind="file" href="${u}">📎 ${esc(lab)}</a>`; return u.startsWith('https://') ? `<a class="file" data-kind="${k}" href="${esc(u)}">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</a>` : `<span class="file">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</span>`})
     .replace(/<(bookmark|link_preview)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'url') || attr(a, 'source'); return u.startsWith('https://') ? `<a class="file" href="${esc(u)}">🔗 ${esc((t || '').trim() || u)}</a>` : ''})
     .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_, t, u) => `[🖼 ${t || 'Image'}](${u})`)
     .replace(/<(unknown|table_of_contents|synced_block_reference|meeting-notes|transcript)[^>]*\/>/g, '')
@@ -137,7 +138,7 @@ function toHtml(md) {
     .replace(/\scolor="([a-z_]+)"/g, (_, c) => ` class="${colorCls(c)}"`);
   const html = marked.parse(md);
   const frag = DOMPurify.sanitize(html, {RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'iframe'], FORBID_ATTR: ['style', 'color', 'bgcolor']});
-  for (const im of frag.querySelectorAll('img')) if (!/^img\/[\w./-]+$/.test(im.getAttribute('src') || '')) im.remove();
+  for (const im of frag.querySelectorAll('img')) if (!/^img\/[\w./-]+$/.test(im.getAttribute('src') || '') && !FILE_RE.test(im.getAttribute('src') || '')) im.remove();
   for (const im of frag.querySelectorAll('img[src^="img/f/"]')) {const n = im.getAttribute('src').slice(6); im.removeAttribute('src'); packImg(n).then(u => {if (u) im.src = u}).catch(() => {})}
   for (const a of frag.querySelectorAll('a.file[data-kind="embed"],a.file[data-kind="video"]')) {
     const src = LIB.embedSrc(a.getAttribute('href')); if (!src) continue;
@@ -147,6 +148,7 @@ function toHtml(md) {
   for (const a of frag.querySelectorAll('a[href]')) {
     const h = a.getAttribute('href'); const id = /notion\.(so|com)|^\/|^[0-9a-f-]{32,36}$/.test(h) ? idOf(h) : null;
     if (id && kindOf(id)) {a.removeAttribute('href'); a.dataset.nav = id}
+    else if (FILE_RE.test(h)) a.setAttribute('download', '');
     else if (!h.startsWith('https://')) a.removeAttribute('href');
     else {a.target = '_blank'; a.rel = 'noopener'}
   }
@@ -222,6 +224,7 @@ async function connect() {
       }, e => {if (!quiet) toast('Shared storage error: ' + (e && e.message || e))});
     };
     for (const cl of ['shared', 'mine', 'owner']) if (cl !== 'mine' || S.me) db.collection(colPath('comments', cl)).onSnapshot(snap => {let ch = false; for (const d of snap.docs) {const v = {...d.data(), id: d.id}; const o = S.comments.get(d.id); if (!o || o.at !== v.at || o.resolved !== v.resolved || o.deleted !== v.deleted || o.text !== v.text) {S.comments.set(d.id, v); ch = true}} if (ch) {drawComments(); paintComments(); updCmBtn()}}, () => {});
+    S.lib = new Map(); try {db.collection('library').onSnapshot(snap => {S.lib = new Map(snap.docs.map(d => [d.id, d.data()])); S.libOk = true}, () => {})} catch {}
     for (const col of ['pages', 'rows', 'dbs']) {listen(col, 'shared'); if (S.me) listen(col, 'mine', true); listen(col, 'owner', true)}
   } catch (e) {settled = true; clearTimeout(tm); $('#who').textContent = 'Read-only snapshot'}
 }
@@ -315,8 +318,8 @@ function pageView(v, id) {
   const k = kindOf(id); const p = page(id) || {}; const r = k === 'row' ? row(id) : null; const o = r ? (S.ovRows.get(id) || p) : p;
   const title = r ? r.title : p.title; const content = p.content || '';
   setEdited(o);
-  const cov = typeof p.cover === 'string' && /^img\/[\w./-]+$/.test(p.cover) ? p.cover : '';
-  const cg = LIB.coverCss(p.cover), ff = LIB.fontCss(p.font), isPg = k === 'page';
+  const cov = typeof p.cover === 'string' && (/^img\/[\w./-]+$/.test(p.cover) || FILE_RE.test(p.cover)) ? p.cover : '';
+  const cg = LIB.coverCss(p.cover), ff = fontCssOf(p.font), isPg = k === 'page';
   v.innerHTML = `${p.cover ? `<div class="cover"${cg ? ` style="background:${esc(cg)}"` : ''}>${cov ? `<img src="${esc(cov)}" alt="">` : ''}${isPg ? `<div class="cvb"><button data-a="cover" data-id="${id}">Change cover</button><button data-a="uncover" data-id="${id}">Remove</button></div>` : ''}</div>` : ''}<div class="pg${p.cover ? ' has-cover' : ''}${p.full ? ' wide' : ''}${p.small ? ' small' : ''}"${ff ? ` style="font-family:${esc(ff)}"` : ''}><div class="top-pad"></div>
    ${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" title="Change icon">${esc(iconOf(id))}</div>` : ''}
    <div class="bar">${hasIcon(id) ? '' : `<button data-a="icon" data-id="${id}">☺ Add icon</button>`}${isPg && !p.cover ? `<button data-a="cover" data-id="${id}">▨ Add cover</button>` : ''}${isPg ? `<button data-a="tpl" data-id="${id}">▤ Templates</button>` : ''}<button data-a="cmt">💬 Add comment</button><button data-a="addsub" data-id="${id}">＋ Sub-page</button><button data-a="newdb" data-id="${id}">＋ Database</button><button data-a="ask" data-id="${id}">✦ Ask AI</button><button data-a="move" data-id="${id}">↪ Move</button>${parseJ(S.ovPages.get(id)?.prev, []).length ? `<button data-a="hist" data-id="${id}">⟲ History</button>` : ''}<button data-a="del" data-id="${id}">🗑 Delete</button></div>
@@ -588,23 +591,59 @@ function iconPick(anchor, id) {
   inp.onkeydown = e => {if (e.key !== 'Enter') return; const first = list.querySelector('[data-e]'); const q = inp.value.trim(); if (first && LIB.searchIcons(q).length) set(first.dataset.e); else if (q) set(q.slice(0, 8))};
   const prevClose = pop.onclose; pop.onclose = () => {pop.onclick = null; prevClose?.()};
 }
+/* ---------- uploads and the team library (saved templates, uploaded fonts) ---------- */
+const canUpload = () => typeof window.claude?.upload === 'function' && !!S.db;
+const pickFile = accept => new Promise(res => {const i = document.createElement('input'); i.type = 'file'; if (accept) i.accept = accept; i.onchange = () => res(i.files[0] || null); i.click()});
+// A file added to a private page is stored as private: only the person who uploaded it can open it.
+async function uploadFor(id, accept, shared) {
+  const f = await pickFile(accept); if (!f) return null; toast('Uploading…');
+  try {return await window.claude.upload(f, !shared && locOf(id) !== 'shared')} catch (e) {toast('Upload failed: ' + (e && e.message || e)); return null}
+}
+const libOf = kind => [...(S.lib || [])].filter(([, d]) => d.kind === kind && !d.deleted).map(([id, d]) => ({...d, id})).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+const libPut = (id, data) => S.db.doc('library/' + id).set({...data, updatedAt: Date.now(), by: S.me || null});
+const libDel = id => {const r = S.db.doc('library/' + id); return typeof r.delete === 'function' ? r.delete() : r.set({deleted: true})};
+const FACES = new Set();
+function fontCssOf(key) {
+  const m = /^file:([A-Za-z0-9_-]{22})$/.exec(key || ''); if (!m) return LIB.fontCss(key);
+  if (!FACES.has(m[1])) {FACES.add(m[1]); const st = document.createElement('style'); st.textContent = `@font-face{font-family:"folio-${m[1]}";src:url(files/${m[1]});font-display:swap}`; document.head.append(st)}
+  return `"folio-${m[1]}", ui-sans-serif, sans-serif`;
+}
+function saveAsTemplate(id) {
+  const p = page(id); if (!p || !S.libOk) return;
+  const name = prompt('Name for this template. Everyone in the workspace will be able to use it, including the text on this page.', p.title || 'Untitled'); if (!name || !name.trim()) return;
+  libPut(newId(), {kind: 'template', name: name.trim().slice(0, 80), icon: cleanIcon(p.icon) || '📄', cover: LIB.coverCss(p.cover) ? p.cover : null, content: p.content || '', author: S.myName || ''}).then(() => toast('Saved to Templates'), e => toast('Could not save the template: ' + (e && e.message || 'refused')));
+}
 /* ---------- ready-made libraries (lists live in library.js) ---------- */
 function coverPick(anchor, id) {
-  openPop(anchor, LIB.COVERS.map(([n, l]) => `<div class="ph">${esc(n)}</div><div class="cvg">${l.map(([k, nm, css]) => `<button class="cvs" data-cv="${k}" title="${esc(nm)}" aria-label="${esc(nm)}" style="background:${esc(css)}"></button>`).join('')}</div>`).join('') + (page(id)?.cover ? '<button class="opt" data-cv="">✕ Remove cover</button>' : ''));
-  pop.onclick = e => {const b = e.target.closest('[data-cv]'); if (!b) return; savePage(id, {cover: b.dataset.cv ? 'css:' + b.dataset.cv : null}); closePop(); pop.onclick = null};
+  openPop(anchor, LIB.COVERS.map(([n, l]) => `<div class="ph">${esc(n)}</div><div class="cvg">${l.map(([k, nm, css]) => `<button class="cvs" data-cv="${k}" title="${esc(nm)}" aria-label="${esc(nm)}" style="background:${esc(css)}"></button>`).join('')}</div>`).join('') + (canUpload() ? '<button class="opt" data-up="1">⬆ Upload a photo</button>' : '') + (page(id)?.cover ? '<button class="opt" data-cv="">✕ Remove cover</button>' : ''));
+  pop.onclick = e => {
+    if (e.target.closest('[data-up]')) {closePop(); pop.onclick = null; uploadFor(id, 'image/png,image/jpeg,image/gif,image/webp,image/avif').then(r => {if (!r) return; if (!r.type.startsWith('image/')) return toast('That file is not a picture.'); savePage(id, {cover: r.url}); toast('Cover added')}); return}
+    const b = e.target.closest('[data-cv]'); if (!b) return; savePage(id, {cover: b.dataset.cv ? 'css:' + b.dataset.cv : null}); closePop(); pop.onclick = null};
 }
 function fontPick(anchor, id) {
-  const cur = page(id)?.font || 'default';
-  openPop(anchor, `<div class="ph">Font for this page</div><div class="fng">${LIB.FONTS.map(([k, n, css]) => `<button class="fn${k === cur ? ' on' : ''}" data-fn="${k}"><span${css ? ` style="font-family:${esc(css)}"` : ''}>Ag</span><small>${esc(n)}</small></button>`).join('')}</div>`);
-  pop.onclick = e => {const b = e.target.closest('[data-fn]'); if (!b) return; savePage(id, {font: b.dataset.fn === 'default' ? '' : b.dataset.fn}); closePop(); pop.onclick = null};
+  const cur = page(id)?.font || 'default'; const own = libOf('font').filter(f => FILE_RE.test('files/' + f.file));
+  const tile = (k, n, css, del) => `<button class="fn${k === cur ? ' on' : ''}" data-fn="${k}"><span${css ? ` style="font-family:${esc(css)}"` : ''}>Ag</span><small>${esc(n)}</small>${del ? `<i data-fd="${del}" title="Remove this font" aria-label="Remove this font">✕</i>` : ''}</button>`;
+  openPop(anchor, `<div class="ph">Font for this page</div><div class="fng">${LIB.FONTS.map(([k, n, css]) => tile(k, n, css)).join('')}</div>${own.length ? `<div class="ph">Uploaded by your team</div><div class="fng">${own.map(f => tile('file:' + f.file, f.name, fontCssOf('file:' + f.file), f.id)).join('')}</div>` : ''}${canUpload() && S.libOk ? '<button class="opt" data-up="1">⬆ Upload a font file (.woff2, .woff, .ttf, .otf)</button>' : ''}`);
+  pop.onclick = e => {
+    const d = e.target.closest('[data-fd]'); if (d) {e.stopPropagation(); if (confirm('Remove this font for everyone? Pages using it go back to the default font.')) {libDel(d.dataset.fd); closePop(); pop.onclick = null} return}
+    if (e.target.closest('[data-up]')) {
+      closePop(); pop.onclick = null;
+      uploadFor(id, '.woff2,.woff,.ttf,.otf', true).then(r => {if (!r) return; if (!r.type.startsWith('font/')) return toast('That is not a font file.'); const name = r.name.replace(/\.[a-z0-9]+$/i, '').slice(0, 40); libPut(newId(), {kind: 'font', name, file: r.id}); savePage(id, {font: 'file:' + r.id}); toast('Font added for the whole team')});
+      return;
+    }
+    const b = e.target.closest('[data-fn]'); if (!b) return; savePage(id, {font: b.dataset.fn === 'default' ? '' : b.dataset.fn}); closePop(); pop.onclick = null;
+  };
 }
 function tplPick(anchor, id) {
-  openPop(anchor, `<div class="ph">Start from a template</div>${LIB.TEMPLATES.map((t, i) => `<button class="opt tp" data-tp="${i}"><span class="tpi">${t.icon}</span><span><b>${esc(t.name)}</b><small>${esc(t.about)}</small></span></button>`).join('')}`);
+  const mine = libOf('template'); const item = (key, t, del) => `<button class="opt tp" data-tp="${key}"><span class="tpi">${esc(t.icon || '📄')}</span><span><b>${esc(t.name)}</b><small>${esc(t.about || (t.author ? 'Saved by ' + t.author : 'Saved template'))}</small></span>${del ? `<i data-td="${del}" title="Remove this template" aria-label="Remove this template">✕</i>` : ''}</button>`;
+  openPop(anchor, `${mine.length ? `<div class="ph">Saved by your team</div>${mine.map(t => item('s:' + t.id, t, t.id)).join('')}` : ''}<div class="ph">Start from a template</div>${LIB.TEMPLATES.map((t, i) => item(i, t)).join('')}`);
   pop.onclick = e => {
-    const b = e.target.closest('[data-tp]'); if (!b) return; const t = LIB.TEMPLATES[+b.dataset.tp]; closePop(); pop.onclick = null;
+    const d = e.target.closest('[data-td]'); if (d) {e.stopPropagation(); if (confirm('Remove this template for everyone?')) {libDel(d.dataset.td); closePop(); pop.onclick = null} return}
+    const b = e.target.closest('[data-tp]'); if (!b) return; const key = b.dataset.tp; const sv = key.startsWith('s:') ? mine.find(t => t.id === key.slice(2)) : null;
+    const t = sv ? {name: sv.name, icon: sv.icon, cover: sv.cover, content: () => sv.content || ''} : LIB.TEMPLATES[+key]; if (!t) return; closePop(); pop.onclick = null;
     if (E.id === id) flushSave(); const p = page(id) || {};
     if ((p.content || '').replace(/<empty-block\/>/g, '').trim() && !confirm(`Replace what is on this page with the "${t.name}" template? The current text stays in History.`)) return;
-    E.id = null; savePage(id, {content: t.content(), title: p.title || t.name, icon: p.icon || t.icon, cover: p.cover || t.cover}, true); render(); toast('Template added');
+    E.id = null; savePage(id, {content: t.content(), title: p.title || t.name, icon: p.icon || t.icon, cover: p.cover || t.cover || null}, true); render(); toast('Template added');
   };
 }
 function dbPick(anchor, parent) {
@@ -1007,6 +1046,8 @@ const SLASH = [
   ['Pages', '↗', 'Link to page', 'Link to an existing page', 'link page mention', 'linkpage'],
   ['Pages', '🗃️', 'Database – Inline', 'Add an inline table database', 'database table inline', 'db'],
   ['Media', '⧉', 'Embed', 'Video, design, document, map or form from a link', 'embed video youtube vimeo loom figma google docs sheets slides maps spotify codepen miro airtable typeform calendly canva', 'embed'],
+  ['Media', '🖼', 'Image', 'Upload a picture', 'image picture photo upload', 'image'],
+  ['Media', '📎', 'File', 'Upload any file as an attachment', 'file attachment upload pdf document', 'file'],
   ['Inline', '@', 'Mention a person or page', 'Type @ in the text too', 'mention person @', 'mention'],
   ['Inline', '📅', 'Date or reminder', "Insert today's date", 'date today', 'date']
 ];
@@ -1018,7 +1059,7 @@ function slashCheck(tx, b) {
 function mentionCheck(tx, b) {if (menu.open) return; const c = caretOff(tx); const t = tx.textContent.replace(/ /g, ' '); if (t[c - 1] === '@' && (c === 1 || /\s/.test(t[c - 2]))) {menu.show(tx, b, '@', c); menu.items = mentionItems(''); menu.draw()}}
 function slashItems(q) {
   q = q.toLowerCase();
-  return SLASH.filter(s => !q || s[2].toLowerCase().includes(q) || s[4].includes(q)).map(([g, ic, n, d, , act]) => ({g, ic, n, d, run: (tx, b) => slashRun(act, b)}));
+  return SLASH.filter(s => (canUpload() || (s[5] !== 'image' && s[5] !== 'file')) && (!q || s[2].toLowerCase().includes(q) || s[4].includes(q))).map(([g, ic, n, d, , act]) => ({g, ic, n, d, run: (tx, b) => slashRun(act, b)}));
 }
 function slashRun(act, b) {
   if (typeof act === 'function') {
@@ -1034,6 +1075,13 @@ function slashRun(act, b) {
   else if (act === 'page') {const id = newId(); savePage(id, {title: '', parent: E.id, parentType: isDb(E.id) ? 'database' : 'page', content: '', icon: '', deleted: false}); add({t: 'page', ind: 0, pid: id}); flushSave(); go(id); setTimeout(() => $('#ttl')?.focus(), 150)}
   else if (act === 'linkpage') pickPage(after?.el || E.el, 'Link to page…', pid => {if (pid) {add({t: 'page', ind: 0, pid}); flushSave()}});
   else if (act === 'db') {const id = newId(); write('dbs', id, {title: 'Untitled database', icon: '🗃️', parent: E.id, inline: true, deleted: false, sources: JSON.stringify([{name: 'Main', schema: {Name: {type: 'title'}, Status: {type: 'status', options: [{name: 'Not started', color: 'gray'}, {name: 'In progress', color: 'blue'}, {name: 'Done', color: 'green'}]}, Owner: {type: 'person'}, Date: {type: 'date'}, Tags: {type: 'multi_select', options: []}}, views: [{name: 'Table', type: 'table'}, {name: 'Board', type: 'board', groupBy: 'Status'}]}])}); add({t: 'raw', ind: 0, raw: `<database url="https://app.notion.com/p/${id}" inline="true">Untitled database</database>`}); flushSave()}
+  else if (act === 'image' || act === 'file') {
+    const pid = E.id;
+    uploadFor(pid, act === 'image' ? 'image/png,image/jpeg,image/gif,image/webp,image/avif' : '').then(r => {
+      if (!r || E.id !== pid) return; const name = r.name.replace(/[<>"]/g, '');
+      add({t: 'raw', ind: 0, raw: act === 'image' && r.type.startsWith('image/') ? `<image source="${r.url}">${name}</image>` : `<file source="${r.url}">${name}</file>`}); flushSave();
+    });
+  }
   else if (act === 'embed') {
     const at = after?.el || E.el;
     openPop(at, `<div class="ph">Paste a link to embed</div><input type="text" placeholder="https://…" aria-label="Link"><p class="hint" style="padding:6px 8px 2px">${window.NO_EMBEDS ? 'The link is added as a link card.' : 'Shown in place: ' + LIB.EMBEDS.map(x => x[0]).join(', ') + '. Any other link becomes a link card.'}</p>`);
@@ -1323,7 +1371,7 @@ wireEditor(); $('#cp').addEventListener('click', cpClick); $('#cp').addEventList
 $('#bNew').onclick = () => newPage(null, 'page', 'Private');
 $('#menu').onclick = () => $('#app').classList.toggle('open');
 $('#bFav').onclick = () => {if (!S.cur || S.cur === 'trash') return; S.favs = S.favs.includes(S.cur) ? S.favs.filter(x => x !== S.cur) : [S.cur, ...S.favs]; LS.set('favs', S.favs); drawTree(); crumbs()};
-$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>' + (kindOf(id) === 'page' ? '<button class="opt" data-x="font">𝐀 Font</button><button class="opt" data-x="small">ᴀ ' + (page(id)?.small ? 'Normal text' : 'Small text') + '</button>' : '')}`); const more = e.currentTarget; pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'font') {fontPick(more, id); return} if (x === 'small') {closePop(); pop.onclick = null; savePage(id, {small: !page(id)?.small}); return} if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
+$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>' + (kindOf(id) === 'page' ? '<button class="opt" data-x="font">𝐀 Font</button><button class="opt" data-x="small">ᴀ ' + (page(id)?.small ? 'Normal text' : 'Small text') + '</button>' + (S.libOk ? '<button class="opt" data-x="savetpl">▤ Save as template</button>' : '') : '')}`); const more = e.currentTarget; pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'font') {fontPick(more, id); return} if (x === 'savetpl') {closePop(); pop.onclick = null; saveAsTemplate(id); return} if (x === 'small') {closePop(); pop.onclick = null; savePage(id, {small: !page(id)?.small}); return} if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
 const openAi = () => {$('#ai').style.display = 'flex'; $('#fab').style.display = 'none'; $('#aiQ').focus()};
 $('#fab').onclick = openAi; $('#aiX').onclick = () => {$('#ai').style.display = 'none'; $('#fab').style.display = ''};
 $('#aiF').addEventListener('submit', e => {e.preventDefault(); ask()});
