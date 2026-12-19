@@ -29,7 +29,11 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Move to another page | `moveItem`, `pickPage` | Pass |
 | Delete to Trash, restore from Trash | `delItem`, `restore`, `trashView` | Pass |
 | Version history and restore a version | `history` | Pass |
-| Change or upload a cover, permanent delete from Trash | | Missing |
+| Cover gallery (36 colours, gradients, patterns), change and remove | `coverPick`, `library.js` | Pass |
+| Icon library with search (320) | `iconPick`, `library.js` | Pass |
+| Font per page (13) and small text | `fontPick`, `library.js` | Pass |
+| Page templates (14) | `tplPick`, `library.js` | Pass |
+| Upload a photo cover, permanent delete from Trash | | Missing |
 
 ## 3. Editor
 
@@ -46,6 +50,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Callout icon picker | `iconPickFn` | Not run |
 | Columns, tables, toggles, images, equations, embeds render | `renderContent`, `toHtml`, `texHtml` | Pass (render); creating columns and tables from the menu is Missing |
 | Autosave with "Saved" indicator | `changed`, `flushSave`, `savePage` | Pass |
+| Embed block: a link from 14 known services shown in place | `/embed`, `LIB.embedSrc`, `toHtml` | Pass (YouTube link added from the menu and framed); Unit (address matching). The services themselves were not loaded. |
 | Drag a block to another position, multi-block selection, undo across blocks, image and file upload | | Missing |
 
 ## 4. Databases
@@ -63,6 +68,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Filter, search rows | `filterPop`, toolbar search | Pass |
 | Board: drag a card to another column | drag handlers | Not run |
 | Calendar: previous / next month, today | action `mon` | Not run |
+| Ready-made databases (12) with views and example rows | `dbPick`, `library.js` | Pass (content calendar created and shown on its calendar); Unit (every database's views and rows match its properties) |
 | Formulas, rollups, grouped tables, saved multi-rule filters, hide / reorder / resize columns, rename or delete a view or property | | Missing |
 
 ## 5. Comments

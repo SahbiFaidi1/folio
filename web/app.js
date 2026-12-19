@@ -127,7 +127,7 @@ function toHtml(md) {
     .replace(/<column[^>]*>/g, '\n\n<div>\n\n').replace(/<\/column>/g, '\n\n</div>\n\n')
     .replace(/<\/summary>/g, '</summary>\n\n').replace(/<\/details>/g, '\n\n</details>\n\n')
     .replace(/<image\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/image>)/g, (m, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); if (!/^img\/[\w./-]+$/.test(u)) return m; const cap = (t || '').replace(/<[^>]+>/g, '').trim(); return `\n\n<figure class="nimg"><img src="${esc(u)}" alt="${esc(cap)}" loading="lazy">${cap ? `<figcaption>${esc(cap)}</figcaption>` : ''}</figure>\n\n`})
-    .replace(/<(image|file|pdf|video|audio|embed)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); const lab = (t || '').replace(/<[^>]+>/g, '').trim() || (k === 'image' ? 'Image' : k.toUpperCase()); return u.startsWith('https://') ? `<a class="file" href="${esc(u)}">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</a>` : `<span class="file">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</span>`})
+    .replace(/<(image|file|pdf|video|audio|embed)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'source') || attr(a, 'url'); const lab = (t || '').replace(/<[^>]+>/g, '').trim() || (k === 'image' ? 'Image' : k.toUpperCase()); return u.startsWith('https://') ? `<a class="file" data-kind="${k}" href="${esc(u)}">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</a>` : `<span class="file">${k === 'image' ? '🖼' : '📎'} ${esc(lab)}</span>`})
     .replace(/<(bookmark|link_preview)\s+([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/g, (_, k, a, t) => {const u = attr(a, 'url') || attr(a, 'source'); return u.startsWith('https://') ? `<a class="file" href="${esc(u)}">🔗 ${esc((t || '').trim() || u)}</a>` : ''})
     .replace(/!\[([^\]]*)\]\(([^)\s]+)[^)]*\)/g, (_, t, u) => `[🖼 ${t || 'Image'}](${u})`)
     .replace(/<(unknown|table_of_contents|synced_block_reference|meeting-notes|transcript)[^>]*\/>/g, '')
@@ -139,6 +139,11 @@ function toHtml(md) {
   const frag = DOMPurify.sanitize(html, {RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'iframe'], FORBID_ATTR: ['style', 'color', 'bgcolor']});
   for (const im of frag.querySelectorAll('img')) if (!/^img\/[\w./-]+$/.test(im.getAttribute('src') || '')) im.remove();
   for (const im of frag.querySelectorAll('img[src^="img/f/"]')) {const n = im.getAttribute('src').slice(6); im.removeAttribute('src'); packImg(n).then(u => {if (u) im.src = u}).catch(() => {})}
+  for (const a of frag.querySelectorAll('a.file[data-kind="embed"],a.file[data-kind="video"]')) {
+    const src = LIB.embedSrc(a.getAttribute('href')); if (!src) continue;
+    const f = document.createElement('iframe'); f.src = src; f.className = 'emb'; f.loading = 'lazy'; f.referrerPolicy = 'no-referrer'; f.allow = 'fullscreen; picture-in-picture'; f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-forms allow-presentation'); f.title = a.textContent.trim() || 'Embedded content';
+    a.replaceWith(f);
+  }
   for (const a of frag.querySelectorAll('a[href]')) {
     const h = a.getAttribute('href'); const id = /notion\.(so|com)|^\/|^[0-9a-f-]{32,36}$/.test(h) ? idOf(h) : null;
     if (id && kindOf(id)) {a.removeAttribute('href'); a.dataset.nav = id}
@@ -185,7 +190,7 @@ function decode(col, d) {
 }
 function savePage(id, patch, keepHistory) {
   const cur = page(id) || {};
-  const doc = {title: cur.title ?? '', icon: cur.icon ?? null, cover: cur.cover ?? null, parent: cur.parent ?? null, parentType: cur.parentType ?? null, content: cur.content ?? '', deleted: !!cur.deleted, prev: S.ovPages.get(id)?.prev || '[]', ...(cur.space ? {space: cur.space} : {}), ...(cur.order != null ? {order: cur.order} : {}), ...(cur.full ? {full: true} : {})};
+  const doc = {title: cur.title ?? '', icon: cur.icon ?? null, cover: cur.cover ?? null, parent: cur.parent ?? null, parentType: cur.parentType ?? null, content: cur.content ?? '', deleted: !!cur.deleted, prev: S.ovPages.get(id)?.prev || '[]', ...(cur.space ? {space: cur.space} : {}), ...(cur.order != null ? {order: cur.order} : {}), ...(cur.full ? {full: true} : {}), ...(cur.font ? {font: cur.font} : {}), ...(cur.small ? {small: true} : {})};
   if (keepHistory && patch.content !== undefined && patch.content !== cur.content) {const h = parseJ(doc.prev, []); h.unshift({content: cur.content || '', title: cur.title || '', at: cur.updatedAt || null, by: cur.by || null}); doc.prev = JSON.stringify(h.slice(0, 5))}
   return write('pages', id, {...doc, ...patch});
 }
@@ -311,9 +316,10 @@ function pageView(v, id) {
   const title = r ? r.title : p.title; const content = p.content || '';
   setEdited(o);
   const cov = typeof p.cover === 'string' && /^img\/[\w./-]+$/.test(p.cover) ? p.cover : '';
-  v.innerHTML = `${p.cover ? `<div class="cover">${cov ? `<img src="${esc(cov)}" alt="">` : ''}</div>` : ''}<div class="pg${p.cover ? ' has-cover' : ''}${p.full ? ' wide' : ''}"><div class="top-pad"></div>
+  const cg = LIB.coverCss(p.cover), ff = LIB.fontCss(p.font), isPg = k === 'page';
+  v.innerHTML = `${p.cover ? `<div class="cover"${cg ? ` style="background:${esc(cg)}"` : ''}>${cov ? `<img src="${esc(cov)}" alt="">` : ''}${isPg ? `<div class="cvb"><button data-a="cover" data-id="${id}">Change cover</button><button data-a="uncover" data-id="${id}">Remove</button></div>` : ''}</div>` : ''}<div class="pg${p.cover ? ' has-cover' : ''}${p.full ? ' wide' : ''}${p.small ? ' small' : ''}"${ff ? ` style="font-family:${esc(ff)}"` : ''}><div class="top-pad"></div>
    ${hasIcon(id) ? `<div class="pic" data-a="icon" data-id="${id}" title="Change icon">${esc(iconOf(id))}</div>` : ''}
-   <div class="bar">${hasIcon(id) ? '' : `<button data-a="icon" data-id="${id}">☺ Add icon</button>`}<button data-a="cmt">💬 Add comment</button><button data-a="addsub" data-id="${id}">＋ Sub-page</button><button data-a="newdb" data-id="${id}">＋ Database</button><button data-a="ask" data-id="${id}">✦ Ask AI</button><button data-a="move" data-id="${id}">↪ Move</button>${parseJ(S.ovPages.get(id)?.prev, []).length ? `<button data-a="hist" data-id="${id}">⟲ History</button>` : ''}<button data-a="del" data-id="${id}">🗑 Delete</button></div>
+   <div class="bar">${hasIcon(id) ? '' : `<button data-a="icon" data-id="${id}">☺ Add icon</button>`}${isPg && !p.cover ? `<button data-a="cover" data-id="${id}">▨ Add cover</button>` : ''}${isPg ? `<button data-a="tpl" data-id="${id}">▤ Templates</button>` : ''}<button data-a="cmt">💬 Add comment</button><button data-a="addsub" data-id="${id}">＋ Sub-page</button><button data-a="newdb" data-id="${id}">＋ Database</button><button data-a="ask" data-id="${id}">✦ Ask AI</button><button data-a="move" data-id="${id}">↪ Move</button>${parseJ(S.ovPages.get(id)?.prev, []).length ? `<button data-a="hist" data-id="${id}">⟲ History</button>` : ''}<button data-a="del" data-id="${id}">🗑 Delete</button></div>
    <h1 class="ttl" contenteditable="true" spellcheck="true" id="ttl">${esc(title || '')}</h1>
    ${r ? propsPanel(id) : ''}
    <div id="body"></div>
@@ -572,12 +578,44 @@ function pickPage(anchor, label, cb, filter) {
   draw(); inp.oninput = draw; pop.querySelector('.ol').onclick = e => {const b = e.target.closest('.opt'); if (b) {closePop(); cb(b.dataset.p)}};
 }
 function iconPick(anchor, id) {
-  const E = '📄 📁 🏠 🧠 🚀 💡 📈 💰 💼 🤝 🎯 📅 📞 🗃️ ✨ 🔥 ⭐ ✅ 📌 🧭 🌍 🏡 🎉 🥨 🇪🇺 💸 📗 🛠 🤖 🔒 📣 👋 🧪 🌱 🏆'.split(' ');
-  openPop(anchor, `<div class="ph">Pick an icon or type any emoji</div><div style="display:flex;flex-wrap:wrap;gap:2px">${E.map(e => `<button class="opt" style="width:auto" data-e="${e}">${e}</button>`).join('')}</div><input type="text" placeholder="Or paste an emoji" maxlength="8" aria-label="Emoji">`);
+  const cell = e => `<button class="ic" data-e="${e}">${e}</button>`;
+  const all = () => LIB.ICONS.map(([n, l]) => `<div class="ph">${esc(n)}</div><div class="icg">${l.map(([e]) => cell(e)).join('')}</div>`).join('');
+  openPop(anchor, `<div class="icp"><input type="text" placeholder="Search icons, or paste any emoji" aria-label="Search icons"><button class="btn" data-e="">Remove</button></div><div class="icl">${all()}</div>`);
   const set = e => {const k = kindOf(id); if (k === 'db') saveDb(id, x => x.icon = e); else if (k === 'row') saveRow(id, {icon: e}); else savePage(id, {icon: e}); closePop()};
+  const inp = pop.querySelector('input'), list = pop.querySelector('.icl');
+  inp.oninput = () => {const q = inp.value.trim(); if (!q) {list.innerHTML = all(); return} const r = LIB.searchIcons(q); list.innerHTML = r.length ? `<div class="icg">${r.map(cell).join('')}</div>` : `<p class="hint" style="padding:8px">No match. Press Enter to use "${esc(q.slice(0, 8))}" as the icon.</p>`};
   pop.onclick = e => {const b = e.target.closest('[data-e]'); if (b) set(b.dataset.e)};
-  pop.querySelector('input').onkeydown = e => {if (e.key === 'Enter' && e.target.value.trim()) set(e.target.value.trim())};
+  inp.onkeydown = e => {if (e.key !== 'Enter') return; const first = list.querySelector('[data-e]'); const q = inp.value.trim(); if (first && LIB.searchIcons(q).length) set(first.dataset.e); else if (q) set(q.slice(0, 8))};
   const prevClose = pop.onclose; pop.onclose = () => {pop.onclick = null; prevClose?.()};
+}
+/* ---------- ready-made libraries (lists live in library.js) ---------- */
+function coverPick(anchor, id) {
+  openPop(anchor, LIB.COVERS.map(([n, l]) => `<div class="ph">${esc(n)}</div><div class="cvg">${l.map(([k, nm, css]) => `<button class="cvs" data-cv="${k}" title="${esc(nm)}" aria-label="${esc(nm)}" style="background:${esc(css)}"></button>`).join('')}</div>`).join('') + (page(id)?.cover ? '<button class="opt" data-cv="">✕ Remove cover</button>' : ''));
+  pop.onclick = e => {const b = e.target.closest('[data-cv]'); if (!b) return; savePage(id, {cover: b.dataset.cv ? 'css:' + b.dataset.cv : null}); closePop(); pop.onclick = null};
+}
+function fontPick(anchor, id) {
+  const cur = page(id)?.font || 'default';
+  openPop(anchor, `<div class="ph">Font for this page</div><div class="fng">${LIB.FONTS.map(([k, n, css]) => `<button class="fn${k === cur ? ' on' : ''}" data-fn="${k}"><span${css ? ` style="font-family:${esc(css)}"` : ''}>Ag</span><small>${esc(n)}</small></button>`).join('')}</div>`);
+  pop.onclick = e => {const b = e.target.closest('[data-fn]'); if (!b) return; savePage(id, {font: b.dataset.fn === 'default' ? '' : b.dataset.fn}); closePop(); pop.onclick = null};
+}
+function tplPick(anchor, id) {
+  openPop(anchor, `<div class="ph">Start from a template</div>${LIB.TEMPLATES.map((t, i) => `<button class="opt tp" data-tp="${i}"><span class="tpi">${t.icon}</span><span><b>${esc(t.name)}</b><small>${esc(t.about)}</small></span></button>`).join('')}`);
+  pop.onclick = e => {
+    const b = e.target.closest('[data-tp]'); if (!b) return; const t = LIB.TEMPLATES[+b.dataset.tp]; closePop(); pop.onclick = null;
+    if (E.id === id) flushSave(); const p = page(id) || {};
+    if ((p.content || '').replace(/<empty-block\/>/g, '').trim() && !confirm(`Replace what is on this page with the "${t.name}" template? The current text stays in History.`)) return;
+    E.id = null; savePage(id, {content: t.content(), title: p.title || t.name, icon: p.icon || t.icon, cover: p.cover || t.cover}, true); render(); toast('Template added');
+  };
+}
+function dbPick(anchor, parent) {
+  openPop(anchor, `<div class="ph">New database</div><button class="opt tp" data-dt="-1"><span class="tpi">🗃️</span><span><b>Empty database</b><small>Table, board and calendar to fill in yourself</small></span></button><div class="ph">Ready-made</div>${LIB.DATABASES.map((t, i) => `<button class="opt tp" data-dt="${i}"><span class="tpi">${t.icon}</span><span><b>${esc(t.name)}</b><small>${esc(t.about)}</small></span></button>`).join('')}`);
+  pop.onclick = e => {
+    const b = e.target.closest('[data-dt]'); if (!b) return; closePop(); pop.onclick = null; const t = LIB.DATABASES[+b.dataset.dt]; if (!t) return newDb(parent);
+    const id = newId();
+    write('dbs', id, {title: t.name, icon: t.icon, parent, inline: false, deleted: false, sources: JSON.stringify([{name: 'Main', schema: t.schema, views: t.views}])});
+    t.rows().forEach(([title, props], i) => write('rows', newId(), {db: id, src: 0, title, icon: null, props: JSON.stringify(props), deleted: false, order: Date.now() + i}));
+    S.open.add(parent); LS.set('open', [...S.open]); go(id);
+  };
 }
 function delItem(id) {
   const k = kindOf(id);
@@ -968,6 +1006,7 @@ const SLASH = [
   ['Pages', '📄', 'Page', 'Embed a sub-page inside this page', 'page subpage new', 'page'],
   ['Pages', '↗', 'Link to page', 'Link to an existing page', 'link page mention', 'linkpage'],
   ['Pages', '🗃️', 'Database – Inline', 'Add an inline table database', 'database table inline', 'db'],
+  ['Media', '⧉', 'Embed', 'Video, design, document, map or form from a link', 'embed video youtube vimeo loom figma google docs sheets slides maps spotify codepen miro airtable typeform calendly canva', 'embed'],
   ['Inline', '@', 'Mention a person or page', 'Type @ in the text too', 'mention person @', 'mention'],
   ['Inline', '📅', 'Date or reminder', "Insert today's date", 'date today', 'date']
 ];
@@ -995,6 +1034,12 @@ function slashRun(act, b) {
   else if (act === 'page') {const id = newId(); savePage(id, {title: '', parent: E.id, parentType: isDb(E.id) ? 'database' : 'page', content: '', icon: '', deleted: false}); add({t: 'page', ind: 0, pid: id}); flushSave(); go(id); setTimeout(() => $('#ttl')?.focus(), 150)}
   else if (act === 'linkpage') pickPage(after?.el || E.el, 'Link to page…', pid => {if (pid) {add({t: 'page', ind: 0, pid}); flushSave()}});
   else if (act === 'db') {const id = newId(); write('dbs', id, {title: 'Untitled database', icon: '🗃️', parent: E.id, inline: true, deleted: false, sources: JSON.stringify([{name: 'Main', schema: {Name: {type: 'title'}, Status: {type: 'status', options: [{name: 'Not started', color: 'gray'}, {name: 'In progress', color: 'blue'}, {name: 'Done', color: 'green'}]}, Owner: {type: 'person'}, Date: {type: 'date'}, Tags: {type: 'multi_select', options: []}}, views: [{name: 'Table', type: 'table'}, {name: 'Board', type: 'board', groupBy: 'Status'}]}])}); add({t: 'raw', ind: 0, raw: `<database url="https://app.notion.com/p/${id}" inline="true">Untitled database</database>`}); flushSave()}
+  else if (act === 'embed') {
+    const at = after?.el || E.el;
+    openPop(at, `<div class="ph">Paste a link to embed</div><input type="text" placeholder="https://…" aria-label="Link"><p class="hint" style="padding:6px 8px 2px">${window.NO_EMBEDS ? 'The link is added as a link card.' : 'Shown in place: ' + LIB.EMBEDS.map(x => x[0]).join(', ') + '. Any other link becomes a link card.'}</p>`);
+    const ein = pop.querySelector('input'); setTimeout(() => ein.focus(), 80);
+    ein.onkeydown = ev => {if (ev.key !== 'Enter') return; const u = ev.target.value.trim(); if (!/^https:\/\/\S+$/.test(u)) {toast('Enter a link that starts with https://'); return} closePop(); add({t: 'raw', ind: 0, raw: `<embed source="${u.replace(/"/g, '%22')}">${u.replace(/[<>]/g, '')}</embed>`}); flushSave()};
+  }
   else if (act === 'mention') {const nb = (after === b) ? b : add({t: 'p', ind: 0, text: ''}); const tx = txOf(nb); setCaret(tx, null); document.execCommand('insertText', false, '@'); mentionCheck(tx, nb)}
   else if (act === 'date') {const nb = (after === b) ? b : add({t: 'p', ind: 0, text: ''}); const tx = txOf(nb); setCaret(tx, null); insertChip(tx, nb, `<mention-date start="${today()}"/>`, '@' + today(), 'mdt')}
 }
@@ -1252,7 +1297,10 @@ document.addEventListener('click', e => {
       case 'restore': restore(d.id); return;
       case 'move': moveItem(a, d.id); return;
       case 'hist': history(a, d.id); return;
-      case 'newdb': newDb(d.id); return;
+      case 'newdb': dbPick(a, d.id); return;
+      case 'cover': coverPick(a, d.id); return;
+      case 'uncover': savePage(d.id, {cover: null}); return;
+      case 'tpl': tplPick(a, d.id); return;
       case 'addprop': addProp(a, d.db); return;
       case 'addview': addView(a, d.db); return;
       case 'ask': openAi(); return;
@@ -1275,7 +1323,7 @@ wireEditor(); $('#cp').addEventListener('click', cpClick); $('#cp').addEventList
 $('#bNew').onclick = () => newPage(null, 'page', 'Private');
 $('#menu').onclick = () => $('#app').classList.toggle('open');
 $('#bFav').onclick = () => {if (!S.cur || S.cur === 'trash') return; S.favs = S.favs.includes(S.cur) ? S.favs.filter(x => x !== S.cur) : [S.cur, ...S.favs]; LS.set('favs', S.favs); drawTree(); crumbs()};
-$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>'}`); pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
+$('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>' + (kindOf(id) === 'page' ? '<button class="opt" data-x="font">𝐀 Font</button><button class="opt" data-x="small">ᴀ ' + (page(id)?.small ? 'Normal text' : 'Small text') + '</button>' : '')}`); const more = e.currentTarget; pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'font') {fontPick(more, id); return} if (x === 'small') {closePop(); pop.onclick = null; savePage(id, {small: !page(id)?.small}); return} if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
 const openAi = () => {$('#ai').style.display = 'flex'; $('#fab').style.display = 'none'; $('#aiQ').focus()};
 $('#fab').onclick = openAi; $('#aiX').onclick = () => {$('#ai').style.display = 'none'; $('#fab').style.display = ''};
 $('#aiF').addEventListener('submit', e => {e.preventDefault(); ask()});

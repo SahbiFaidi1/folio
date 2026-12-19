@@ -8,12 +8,18 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - Block editor: headings, lists, to-dos, quotes, callouts, code, dividers, toggles, sub-pages
 - `/` menu and Markdown-style shortcuts (`#`, `-`, `[]`, `>`, `---`)
 - Icons, covers, full width, duplicate, move, trash and restore, version history
+- Embeds: a link from YouTube, Figma, Google Docs, Loom, Miro and nine other services is shown in place
 - Search across titles, text and database rows (`Cmd/Ctrl+K`)
 
 **Databases**
 - Six views: table, board, list, gallery, calendar, timeline
 - Twelve property types, sort, filter, row search
 - Every row is also a page
+
+**Ready-made libraries** ([what is included and how to add your own](docs/LIBRARY.md))
+- 13 fonts per page, 36 covers, 320 searchable icons
+- 14 page templates: meeting notes, project brief, weekly plan, product spec and more
+- 12 ready-made databases with their views: tasks, projects, content calendar, contacts, roadmap and more
 
 **Team**
 - Accounts with invite codes and three roles: owner, member, viewer

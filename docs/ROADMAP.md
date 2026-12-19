@@ -27,7 +27,7 @@ Each step is sized to be one pull request with its own tests.
 | 8 | **Notifications and inbox** (mentions, comment replies, email digests) | Needs an outbound mail setting |
 | 9 | **Server-side search** with ranking; AI retrieval over it | Scales past what a browser can hold |
 | 10 | **AI everywhere**: inline "continue writing", database autofill, meeting notes, per-space usage limits | Builds on 9 |
-| 11 | **Automations and buttons**, **templates**, **synced blocks** | |
+| 11 | **Automations and buttons**, **your own saved templates** (built-in ones exist), **synced blocks** | |
 | 12 | **Admin**: SSO (SAML/OIDC), SCIM, audit log, time-based version history, workspace analytics | The enterprise tier |
 | 13 | **Offline sync** between the Mac app and the online workspace | Needs 5's operation log |
 | 14 | **Public API and webhooks**; **published pages** as a public site | |
