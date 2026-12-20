@@ -312,7 +312,7 @@ function drawTree() {
   const sec = (t, add) => `<div class="sec">${t}${add ? `<button class="sadd" data-a="${add}" title="New page">＋</button>` : ''}</div>`;
   const item = (ic, t, a) => `<div class="ti sx" style="--d:0" data-a="${a}"><span class="ib"><span class="ic">${ic}</span></span><span class="tt">${esc(t)}</span></div>`;
   const priv = roots('Private');
-  let h = sec('Upcoming events') + item('<span class="cal31">31</span>', 'Connect your calendar', 'hcal');
+  let h = sec('Upcoming events') + calSide(item);
   h += sec('Agents') + item(ICO.agent, 'New agent', 'agent');
   if (favs.length) h += sec('Favorites') + favs.map(id => treeItem(id, 0)).join('');
   h += sec('Private', 'newpriv') + (priv.length ? priv.map(id => treeItem(id, 0)).join('') : '<div class="ti empty" style="--d:0"><span class="tt">No pages inside</span></div>');
@@ -374,7 +374,7 @@ function render(keep) {
 }
 /* ---------- Home, laid out like Notion's: recent pages, events, tasks, a pinned database, suggestions ---------- */
 const LEARN = [];
-const CAL = {t: 'Connect your calendar', p: 'See your next meetings here and take notes in a page.', b: 'Connect a calendar', none: 'Calendar sync is not built yet. It is on the roadmap.'};
+const CAL = {t: 'Connect your calendar', p: 'See your next meetings here and take notes in a page.', b: 'Connect a calendar'};
 const TPL_BY = 'Template';
 const shortDate = (t, year) => {const d = new Date(t); return d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', ...(year || d.getFullYear() !== new Date().getFullYear() ? {year: 'numeric'} : {})})};
 const ICO = {
@@ -396,11 +396,149 @@ function rvCard(id) {
   return `<div class="hc" data-nav="${id}"><div class="hb"${cg ? ` style="background:${esc(cg)}"` : ''}>${cov ? `<img src="${esc(cov)}" alt="">` : ''}</div>${hasIcon(id) ? `<span class="he">${esc(iconOf(id))}</span>` : `<span class="he hd">${ICO.doc}</span>`}<b>${esc(titleOf(id))}</b><small>${o && o.updatedAt ? `<span class="av" data-av="${esc(o.by || '')}"></span>${esc(shortDate(o.updatedAt))}` : ''}</small></div>`;
 }
 const sampleBox = (left, right) => `<div class="hbox two"><div class="hl">${left}</div><div class="hr smp" aria-hidden="true">${right}</div></div>`;
-function calBox() {
-  const d = Date.now(), f = t => shortDate(t), w = t => new Date(t).toLocaleDateString('en-US', {weekday: 'short'});
-  return sampleBox(`<span class="big">${ICO.cal}</span><b>${esc(CAL.t)}</b><p>${esc(CAL.p)}</p><a data-a="hcal">${esc(CAL.b)}</a>`,
-    `<div class="ev"><span>Today<br><small>${f(d)}</small></span><i></i><span>Team standup<br><small>9 AM · Office</small></span></div><div class="ev"><span>${w(d + 864e5)}<br><small>${f(d + 864e5)}</small></span><i></i><span>Project check-in<br><small>10 AM · Office</small></span></div>`);
+/* ---------- Calendars: Upcoming events from any calendar ----------
+   Each kind of calendar is one entry of CAL_TYPES: how to connect one (add) and how to read its events (events),
+   returning the event shape described in calendars.js. Connected calendars are kept in this browser only, and
+   their events are shown to you alone: nothing from them is written into the shared workspace. */
+const CAL_TYPES = {
+  ics: {
+    name: 'Calendar file (.ics)', icon: '📅', about: 'Export one from Google Calendar, Outlook, Apple Calendar or any calendar app',
+    ok: async () => true,
+    async add() {
+      const f = await pickFile('.ics,text/calendar'); if (!f) return null;
+      if (f.size > 2e6) {toast('That calendar file is larger than 2 MB. Export a shorter range.'); return null}
+      const text = await f.text(); try {Cal.parseICS(text)} catch (e) {toast(e.message); return null}
+      const id = 'f' + Date.now().toString(36); LS.set('calfile:' + id, text);
+      return {type: 'ics', id, name: f.name.replace(/\.ics$/i, '') || 'Calendar file'};
+    },
+    events: async (c, r) => Cal.parseICS(LS.get('calfile:' + c.id, ''), {...r, cal: c.id}),
+    remove: async c => LS.set('calfile:' + c.id, null)
+  },
+  db: {
+    name: 'A database in this workspace', icon: '🗃️', about: 'Rows with a date, such as a team calendar or a content plan',
+    ok: async () => allDbs().length > 0,
+    add: anchor => new Promise(res => {
+      openPop(anchor, `<div class="ph">Show a database's dates</div><input type="text" placeholder="Search databases" aria-label="Search databases"><div class="ol" style="max-height:300px;overflow:auto"></div>`);
+      const inp = pop.querySelector('input'); pop.onclose = () => res(null);
+      const dated = id => (dbMeta(id).sources || []).some(s => Object.values(s.schema || {}).some(p => p.type === 'date'));
+      const draw = () => {const q = inp.value.toLowerCase(); pop.querySelector('.ol').innerHTML = allDbs().filter(id => !gone(id) && dated(id) && titleOf(id).toLowerCase().includes(q)).slice(0, 50).map(id => `<button class="opt" data-db="${id}">${esc(iconOf(id))} ${esc(titleOf(id))}</button>`).join('') || '<div class="hint" style="padding:6px 8px">No database with a date property.</div>'};
+      inp.oninput = draw; draw();
+      pop.onclick = e => {const b = e.target.closest('[data-db]'); if (!b) return; e.stopPropagation(); pop.onclose = null; closePop(); res({type: 'db', id: 'd' + b.dataset.db, db: b.dataset.db, name: titleOf(b.dataset.db)})};
+    }),
+    async events(c) {
+      if (!isDb(c.db) || gone(c.db)) throw new Error('That database is gone.');
+      const out = [];
+      (dbMeta(c.db).sources || []).forEach((sc, i) => {
+        const k = Object.keys(sc.schema || {}).find(n => sc.schema[n].type === 'date'); if (!k) return;
+        for (const r of rowsOf(c.db, i)) {
+          const v = r.props?.[k]; const s = typeof v === 'string' ? v : v?.start; if (!s) continue; const e = typeof v === 'object' ? v.end : null;
+          const t = x => {const m = String(x).match(/^(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d))?/); return m ? new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0)).getTime() : NaN};
+          const allDay = String(s).length <= 10, st = t(s); if (isNaN(st)) continue; const en = e ? t(e) + (String(e).length <= 10 ? Cal.DAY : 0) : st + (allDay ? Cal.DAY : 0);
+          out.push({id: r.id, title: r.title || 'Untitled', start: st, end: Math.max(st, en), allDay, where: '', url: '', nav: r.id, cal: c.id});
+        }
+      });
+      return out;
+    }
+  }
+};
+
+// A calendar's .ics address (Google's "secret address in iCal format", an Outlook or iCloud published calendar,
+// any CalDAV server's export). The server keeps the address for you alone and reads it for you.
+const calApi = () => window.claude?.use?.('calendars') || Promise.resolve(null);
+CAL_TYPES.url = {
+  name: 'Calendar address (.ics link)', icon: '🔗', about: 'Google, Outlook, Apple iCloud, Fastmail, Proton or any calendar that publishes a link',
+  ok: async () => !!(await calApi()),
+  async add(anchor) {
+    return new Promise(res => {
+      openPop(anchor, `<div class="ph">Calendar address</div><div style="padding:4px 8px;display:flex;flex-direction:column;gap:8px"><input type="text" id="calN" placeholder="Name, e.g. Work" aria-label="Name"><input type="url" id="calU" placeholder="https://… .ics" aria-label="Calendar address"><small class="hint">In Google Calendar: Settings → your calendar → Secret address in iCal format. In Outlook: Settings → Calendar → Shared calendars → Publish a calendar. Only you can see this address here.</small><button class="btn pri" id="calGo">Connect</button></div>`);
+      pop.onclose = () => res(null);
+      pop.querySelector('#calGo').onclick = async e => {
+        e.stopPropagation(); const api = await calApi(); const name = pop.querySelector('#calN').value.trim() || 'Calendar', url = pop.querySelector('#calU').value.trim();
+        try {const r = await api.add({name, url}); pop.onclose = null; closePop(); res({type: 'url', id: r.id, name})} catch (err) {toast(err.message || 'That calendar could not be read.')}
+      };
+    });
+  },
+  async events(c, r) {const api = await calApi(); if (!api) throw new Error('Calendar links need the Folio server.'); return (await api.events(c.id, r.from, r.to)).map(e => ({...e, cal: c.id}))},
+  async remove(c) {const api = await calApi(); await api?.remove(c.id).catch(() => {})}
+};
+
+const CALX = {data: new Map(LS.get('calcache', [])), busy: null};
+const myCals = () => [].concat(LS.get('cals', [])).filter(c => c && CAL_TYPES[c.type]);
+function calError(e, c) {
+  const t = CAL_TYPES[c.type], who = t.server || c.name;
+  switch (e?.code) {
+    case 'server_not_connected': case 'selection_required': case 'server_not_found': return `${who} isn't connected. Add it in claude.ai Settings → Connectors.`;
+    case 'needs_reauth': return `Reconnect ${who} in claude.ai Settings → Connectors.`;
+    case 'not_in_manifest': case 'approval_required': case 'consent_required': return {msg: `${c.name} needs your OK to be read.`, allow: true};
+    case 'blocked_by_policy': return `${c.name} isn't available here.`;
+    case 'not_granted': case 'capability_disabled': case 'capability_removed': case 'held_export': return e.message || 'Connectors are not available in this view.';
+    case 'server_unavailable': case 'upstream_error': case 'rate_limited': return `${c.name} could not be reached. Try Refresh in a minute.`;
+    case 'response_too_large': return `${c.name} sent too many events at once.`;
+    default: return `${c.name}: ${String(e?.message || e || 'could not be read').slice(0, 160)}`;
+  }
 }
+async function loadCalendars(force, only) {
+  const cals = myCals().filter(c => !only || c.id === only); if (!cals.length) return;
+  if (CALX.busy && !force) return CALX.busy;
+  const r = {from: Date.now() - Cal.DAY, to: Date.now() + 15 * Cal.DAY};
+  CALX.busy = Promise.all(cals.map(async c => {
+    const d = CALX.data.get(c.id); if (!force && d && !d.err && Date.now() - d.at < 5 * 6e4) return;
+    try {CALX.data.set(c.id, {events: (await CAL_TYPES[c.type].events(c, r)).slice(0, 300), at: Date.now()})}
+    catch (e) {CALX.data.set(c.id, {events: d?.events || [], at: Date.now(), err: calError(e, c)})}
+  })).then(() => {LS.set('calcache', [...CALX.data].filter(([id]) => myCals().some(c => c.id === id))); paintCal()}).finally(() => {CALX.busy = null});
+  return CALX.busy;
+}
+const calEvents = () => myCals().flatMap(c => (CALX.data.get(c.id)?.events || []).map(e => ({...e, cal: c.id})));
+function calItem(e) {
+  const go = e.nav ? ` data-nav="${esc(e.nav)}"` : ` data-a="cev"${e.url ? ` data-u="${esc(e.url)}"` : ''}`;
+  return `<div class="cit"${go} title="${esc(e.title)}"><span class="ct">${esc(Cal.timeLabel(e))}</span><span class="cn">${esc(e.title)}${e.where ? `<small>${esc(e.where)}</small>` : ''}</span></div>`;
+}
+function calInner() {
+  const cals = myCals(), groups = Cal.agenda(calEvents(), Date.now(), 14, 12);
+  const errs = cals.map(c => [c, CALX.data.get(c.id)?.err]).filter(x => x[1]).map(([c, er]) => `<div class="cerr">${esc(typeof er === 'object' ? er.msg : er)}${er.allow ? ` <a data-a="calallow" data-id="${esc(c.id)}">Allow</a>` : ''}</div>`).join('');
+  const loading = cals.some(c => !CALX.data.has(c.id));
+  return `<div class="hhd"><span class="hint">${cals.map(c => esc(c.name)).join(' · ')}</span><a data-a="hcal">Calendars</a></div>${errs}` +
+    (groups.length ? groups.map(g => `<div class="cg"><div class="cday"><b>${esc(Cal.dayLabel(g.day))}</b><small>${esc(shortDate(g.day))}</small></div><div class="cl">${g.events.map(calItem).join('')}</div></div>`).join('')
+      : `<p class="hint" style="padding:6px 4px">${loading ? 'Loading your events…' : 'No events in the next two weeks.'}</p>`);
+}
+function calBox() {
+  if (!myCals().length) {
+    const d = Date.now(), f = t => shortDate(t), w = t => new Date(t).toLocaleDateString('en-US', {weekday: 'short'});
+    return sampleBox(`<span class="big">${ICO.cal}</span><b>${esc(CAL.t)}</b><p>${esc(CAL.p)}</p><a data-a="hcal">${esc(CAL.b)}</a>`,
+      `<div class="ev"><span>Today<br><small>${f(d)}</small></span><i></i><span>Team standup<br><small>9 AM · Office</small></span></div><div class="ev"><span>${w(d + 864e5)}<br><small>${f(d + 864e5)}</small></span><i></i><span>Project check-in<br><small>10 AM · Office</small></span></div>`);
+  }
+  setTimeout(() => loadCalendars(), 0);
+  return `<div class="hbox calx" id="calbox">${calInner()}</div>`;
+}
+function calSide(item) {
+  if (!myCals().length) return `<div id="calside">${item('<span class="cal31">31</span>', 'Connect your calendar', 'hcal')}</div>`;
+  const next = Cal.agenda(calEvents(), Date.now(), 7, 3).flatMap(g => g.events.map(e => ({...e, day: g.day})));
+  return `<div id="calside">${next.map(e => `<div class="ti sx cside" style="--d:0"${e.nav ? ` data-nav="${esc(e.nav)}"` : ` data-a="cev"${e.url ? ` data-u="${esc(e.url)}"` : ''}`} title="${esc(e.title)}"><span class="ib"><span class="ic cdot"></span></span><span class="tt">${esc(e.title)}</span><small>${esc((Cal.dayLabel(e.day) === 'Today' ? '' : Cal.dayLabel(e.day) + ' ') + Cal.timeLabel(e))}</small></div>`).join('') || `<div class="ti empty" style="--d:0"><span class="tt">No events this week</span></div>`}</div>`;
+}
+function paintCal() {
+  const b = $('#calbox'); if (b) b.innerHTML = calInner();
+  const s = $('#calside'); if (s) s.outerHTML = calSide((ic, t, a) => `<div class="ti sx" style="--d:0" data-a="${a}"><span class="ib"><span class="ic">${ic}</span></span><span class="tt">${esc(t)}</span></div>`);
+}
+async function calMenu(anchor) {
+  const cals = myCals(), avail = [];
+  const multi = ['ics', 'db', 'url'];
+  for (const [type, t] of Object.entries(CAL_TYPES)) if ((multi.includes(type) || !cals.some(c => c.type === type)) && await t.ok().catch(() => false)) avail.push([type, t]);
+  openPop(anchor, `<div class="cmenu">${cals.length ? `<div class="ph">Your calendars</div>${cals.map(c => `<div class="crow"><span>${esc(CAL_TYPES[c.type].icon)}</span><span class="cn">${esc(c.name)}</span><button data-x="${esc(c.id)}" title="Disconnect ${esc(c.name)}" aria-label="Disconnect ${esc(c.name)}">✕</button></div>`).join('')}<button class="opt" data-r="1">↻ Refresh</button>` : ''}
+    <div class="ph">Connect a calendar</div>${avail.map(([type, t]) => `<button class="opt" data-t="${type}"><span>${esc(t.icon)}</span><span><b>${esc(t.name)}</b><small>${esc(t.about)}</small></span></button>`).join('')}
+    <div class="hint cpriv">Calendars you connect are yours alone: their events show only to you and are never saved in the shared workspace.</div></div>`);
+  pop.onclick = async e => {
+    const x = e.target.closest('[data-x]'), r = e.target.closest('[data-r]'), t = e.target.closest('[data-t]'); if (!x && !r && !t) return; e.stopPropagation();
+    if (x) {const c = cals.find(c => c.id === x.dataset.x); LS.set('cals', myCals().filter(k => k.id !== c.id)); CALX.data.delete(c.id); await CAL_TYPES[c.type].remove?.(c); closePop(); drawTree(); if (!S.cur) render(); return}
+    if (r) {closePop(); toast('Refreshing your calendars…'); await loadCalendars(true); return}
+    const type = t.dataset.t;
+    const got = await CAL_TYPES[type].add(anchor); if (!got) return;
+    const c = {id: got.id || type, ...got}; if (myCals().some(k => k.id === c.id)) {closePop(); return}
+    closePop(); LS.set('cals', [...myCals(), c]); drawTree(); if (!S.cur) render();
+    await loadCalendars(true, c.id); const d = CALX.data.get(c.id);
+    toast(d?.err ? (typeof d.err === 'object' ? d.err.msg : d.err) : `${c.name} connected: ${Cal.agenda(d?.events || []).reduce((n, g) => n + g.events.length, 0)} upcoming events.`);
+  };
+}
+function calOpen(a) {const u = Cal.safeUrl(a.dataset.u || ''); if (u) window.open(u, '_blank', 'noopener'); else toast('This event has no link.')}
 const dateOf = v => !v ? '' : typeof v === 'string' ? v.slice(0, 10) : v.start ? String(v.start).slice(0, 10) : '';
 // Open rows assigned to me in the databases chosen as task sources.
 function myTasks() {
@@ -1638,7 +1776,7 @@ function dupPage(id) {
   savePage(nid, {title: (p.title || 'Untitled') + ' (copy)', icon: p.icon || '', parent: p.parent || null, parentType: p.parentType || null, content: p.content || '', deleted: false, ...(p.space ? {space: p.space} : {})}); go(nid); toast('Duplicated');
 }
 /* ---------- events ---------- */
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   const t = e.composedPath()[0]; if (!t || !t.closest) return;
   if (pop.style.display === 'block' && !e.composedPath().includes(pop)) {closePop(); if (!t.closest('[data-a="pv"]')) return}
   if ($('#ov').style.display === 'flex' && t === $('#ov')) {closeOv(); return}
@@ -1650,7 +1788,9 @@ document.addEventListener('click', e => {
       case 'tw': S.open.has(d.id) ? S.open.delete(d.id) : S.open.add(d.id); LS.set('open', [...S.open]); drawTree(); return;
       case 'addsub': newPage(d.id, isDb(d.id) ? 'database' : 'page'); return;
       case 'newpriv': newPage(null, 'page', 'Private'); return;
-      case 'hcal': toast(CAL.none); return;
+      case 'hcal': calMenu(a); return;
+      case 'cev': calOpen(a); return;
+      case 'calallow': {const c = myCals().find(k => k.id === d.id); if (c) {CALX.data.delete(c.id); await loadCalendars(true, c.id)} return}
       case 'agent': openAi(); return;
       case 'lib': location.hash = 'library/teamspaces'; return;
       case 'libsp': {S.libOpen.has(d.id) ? S.libOpen.delete(d.id) : S.libOpen.add(d.id); render(true); return}
@@ -1697,9 +1837,9 @@ document.addEventListener('keydown', e => {if ((e.metaKey || e.ctrlKey) && e.key
 addEventListener('hashchange', route);
 $('#bSearch').onclick = openSearch; $('#bHome').onclick = () => go('');
 $('#bLib').onclick = () => {location.hash = 'library/teamspaces'};
-$('#bChat').onclick = () => openAi(); $('#bCal').onclick = () => toast(CAL.none);
+$('#bChat').onclick = () => openAi(); $('#bCal').onclick = e => {e.stopPropagation(); calMenu(e.currentTarget)};
 $('#bCollapse').onclick = () => $('#app').classList.add('nosb');
-$('#bInbox').onclick = e => {e.stopPropagation(); const mine = new Set(allIds().filter(id => S.loc.get(id) !== 'shared' || editOf(id)?.by === S.me)); const list = [...S.comments.values()].filter(c => !c.deleted && !c.moved && c.page && kindOf(c.page) && c.by !== S.me).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 12); openPop(e.currentTarget, `<div class="ph">Inbox</div>${list.length ? list.map(c => `<button class="opt" data-go="${c.page}"><span>${esc(iconOf(c.page))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titleOf(c.page))}: ${esc(String(c.text || '').slice(0, 60))}</span></button>`).join('') : '<div class="hint" style="padding:6px 10px">No new comments from others.</div>'}`); pop.onclick = ev => {const b = ev.target.closest('[data-go]'); if (b) {closePop(); go(b.dataset.go)}}};
+$('#bInbox').onclick = e => {e.stopPropagation(); const list = [...S.comments.values()].filter(c => !c.deleted && !c.moved && c.page && kindOf(c.page) && c.by !== S.me).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 12); openPop(e.currentTarget, `<div class="ph">Inbox</div>${list.length ? list.map(c => `<button class="opt" data-go="${c.page}"><span>${esc(iconOf(c.page))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titleOf(c.page))}: ${esc(String(c.text || '').slice(0, 60))}</span></button>`).join('') : '<div class="hint" style="padding:6px 10px">No new comments from others.</div>'}`); pop.onclick = ev => {const b = ev.target.closest('[data-go]'); if (b) {closePop(); go(b.dataset.go)}}};
 $('#bWs').onclick = e => {e.stopPropagation(); openPop(e.currentTarget, `<div class="ph">${esc($('#who').textContent || 'Workspace')}</div><button class="opt" data-w="lib">▦ Library</button><button class="opt" data-w="trash">🗑 Trash</button>`); pop.onclick = ev => {const b = ev.target.closest('[data-w]'); if (!b) return; closePop(); location.hash = b.dataset.w === 'trash' ? 'trash' : 'library/teamspaces'}};
 $('#bHelp').onclick = () => toast('Help: see README.md and the docs folder that come with the app.');
 $('#bShare').onclick = e => {e.stopPropagation(); const id = S.cur, sp = spaceOf(id); const priv = sp === 'Private' || ['mine', 'owner'].includes(S.loc.get(id)); openPop(e.currentTarget, `<div class="ph">Share</div><div style="padding:4px 10px 8px;font-size:13px;max-width:280px">${priv ? 'Only you can see this page. Move it into a teamspace to share it.' : `Everyone in ${esc(WSNAME())} can see and edit this page.`}</div><button class="opt" data-s="copy">🔗 Copy link</button>`); pop.onclick = ev => {if (ev.target.closest('[data-s]')) {closePop(); $('#bLink').click()}}};

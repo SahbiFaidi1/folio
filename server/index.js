@@ -10,6 +10,8 @@ import {makeAuth} from './auth.js';
 import {makeAI} from './ai/index.js';
 import {makeFiles} from './files.js';
 import {makeIntegrations} from './integrations/index.js';
+import {makeMyCalendars} from './integrations/mycalendars.js';
+import {safeRequest} from './integrations/net.js';
 import {exportZip, importZip} from './exchange.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,6 +40,7 @@ export function createApp(opts = {}) {
   const streams = new Set();   // open live-update connections: {res, user}
   const attempts = new Map();  // sign-in attempts per address
   const aiUse = new Map();     // AI requests per person
+  const calUse = new Map();    // calendar reads per person
   const uploads = new Map();   // uploads per person
   const moves = new Map();     // exports and imports per person
 
@@ -79,6 +82,8 @@ export function createApp(opts = {}) {
   }
   const files = makeFiles(store, dataDir, opts.env);
   const integrations = makeIntegrations({store, seedDir, publish, nameOf: id => auth.byId(id)?.name || null, env: opts.env, request: opts.request});
+  const env = opts.env || process.env;
+  const myCalendars = makeMyCalendars({store, request: (t, o = {}) => (opts.request || safeRequest)(t, {allowPrivate: env.FOLIO_ALLOW_PRIVATE_URLS === '1', ...o})});
 
   // When someone's role changes or they are removed, their open connections must not keep the old rights.
   function kick(userId) {for (const s of [...streams]) if (s.user.id === userId) {s.res.end(); streams.delete(s)}}
@@ -148,6 +153,14 @@ export function createApp(opts = {}) {
       req.on('close', () => {clearInterval(beat); streams.delete(s)});
       return;
     }
+    // Calendars this person connected for their own Upcoming events. Nobody else can see or read them.
+    if (p === '/api/calendars' && m === 'GET') return send(res, 200, {calendars: myCalendars.list(user), kinds: myCalendars.kinds()});
+    if (p === '/api/calendars' && m === 'POST') {if (limited(calUse, user.id, 120, 6e5)) throw new HttpError(429, 'Too many calendar requests. Wait a few minutes.'); return send(res, 200, await myCalendars.add(user, await readJson(req)))}
+    if (p === '/api/calendars' && m === 'DELETE') return send(res, 200, myCalendars.remove(user, url.searchParams.get('id')));
+    if (p === '/api/calendars/events' && m === 'GET') {
+      if (limited(calUse, user.id, 120, 6e5)) throw new HttpError(429, 'Too many calendar requests. Wait a few minutes.');
+      return send(res, 200, {events: await myCalendars.events(user, url.searchParams.get('id'), url.searchParams.get('from'), url.searchParams.get('to'))});
+    }
     if (p === '/api/ai' && m === 'POST') {
       if (limited(aiUse, user.id, 40, 3e5)) throw new HttpError(429, 'Too many AI requests. Wait a few minutes.');
       const body = await readJson(req);
@@ -198,7 +211,7 @@ export function createApp(opts = {}) {
       if (p === '/api/admin/invites' && m === 'POST') {const b = await readJson(req); return send(res, 200, {code: auth.newInvite(b.role)})}
       if (p === '/api/admin/invites' && m === 'DELETE') {auth.dropInvite(url.searchParams.get('code')); return send(res, 200, {ok: true})}
       if (p === '/api/admin/role' && m === 'POST') {const b = await readJson(req); if (!['member', 'viewer'].includes(b.role)) throw new HttpError(400, 'Bad role.'); auth.setRole(b.id, b.role); kick(b.id); return send(res, 200, {ok: true})}
-      if (p === '/api/admin/remove' && m === 'POST') {const b = await readJson(req); if (!auth.remove(b.id)) throw new HttpError(400, 'That person cannot be removed.'); kick(b.id); return send(res, 200, {ok: true})}
+      if (p === '/api/admin/remove' && m === 'POST') {const b = await readJson(req); if (!auth.remove(b.id)) throw new HttpError(400, 'That person cannot be removed.'); kick(b.id); myCalendars.forget(b.id); return send(res, 200, {ok: true})}
     }
     throw new HttpError(404, 'Not found.');
   }

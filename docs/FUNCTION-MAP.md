@@ -14,7 +14,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Top bar: teamspace in the breadcrumb, who has access, Share, copy link | `crumbs`, `#bShare`, `#bLink` | Pass |
 | Expand / collapse a page or a teamspace | actions `tw`, `tsp` | Pass |
 | Home: recently visited, upcoming events, my tasks, a pinned database, suggested, trending, featured templates | `homeView`, `myTasks`, `dbChooser` | Pass |
-| Calendar sync for Upcoming events | | Missing |
+| Upcoming events from your own calendars (.ics address, .ics file, a dated database) | `CAL_TYPES`, `calBox`, `server/integrations/mycalendars.js`, `web/calendars.js` | Pass |
 | Breadcrumbs, "Edited by … just now" | `crumbs`, `setEdited` | Pass |
 | Search dialog (button and Cmd/Ctrl+K), titles, body text, database rows | `openSearch`, `searchAll` | Pass |
 | Escape closes menus and dialogs | key handler | Pass |

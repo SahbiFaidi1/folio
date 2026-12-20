@@ -1,7 +1,8 @@
-/* Platform adapter. The editor (app.js) asks its host for three services through window.claude.use():
+/* Platform adapter. The editor (app.js) asks its host for these services through window.claude.use():
      db      documents in collections, with live updates
      user    who is signed in, and other people's names
      sample  ask the AI
+     calendars  the calendars you connected for Upcoming events
    Here they are backed by the Folio server. No key or password is ever held in this page. */
 {
 const H = {'Content-Type': 'application/json', 'X-Folio': '1'};
@@ -122,11 +123,20 @@ sample.json = async (prompt, opts = {}) => {
   try {return JSON.parse(a >= 0 && b > a ? t.slice(a, b + 1) : t)} catch {return null}
 };
 
+/* ---------- calendars: the ones you connected yourself, read by the server for you ---------- */
+const calendars = {
+  list: () => call('GET', '/api/calendars').then(j => j.calendars),
+  add: b => call('POST', '/api/calendars', b),
+  remove: id => call('DELETE', '/api/calendars?id=' + encodeURIComponent(id)),
+  events: (id, from, to) => call('GET', `/api/calendars/events?id=${encodeURIComponent(id)}&from=${Math.round(from)}&to=${Math.round(to)}`).then(j => j.events)
+};
+
 window.claude = {
   async use(name) {
     if (name === 'db') return db;
     if (name === 'user') return user;
     if (name === 'sample') return (await ME).ai?.provider ? sample : null;
+    if (name === 'calendars') return calendars;
     return null;
   },
   // Sends a file to the server. A private file can be opened by the person who uploaded it and nobody else.

@@ -21,6 +21,25 @@ Calendars use the standard `.ics` format, so they work with every calendar app a
 
 Writing straight into Google Calendar, or posting to Slack as a named app with buttons, needs an app registered with that service and a sign-in flow per workspace. That is on the [roadmap](ROADMAP.md).
 
+## Your own calendars on Home
+
+Separate from the connections above, everyone can show their own calendars under **Upcoming events** on Home (the calendar icon in the sidebar, or **Calendars** on Home). These are personal: nobody else, the owner included, can see which calendars you connected or read their events, and the events are never written into the workspace.
+
+| Kind | Where it is kept | How it is read |
+|---|---|---|
+| **Calendar address (.ics link)** | on the server, for you alone | the server reads it for you (cached 5 minutes), with the same network checks as below |
+| **Calendar file (.ics)** | in your browser | in your browser |
+| **A database in this workspace** | in your browser | its rows with a date |
+
+An `.ics` address works for nearly every calendar: Google Calendar (Settings → your calendar → *Secret address in iCal format*), Outlook (*Publish a calendar*), Apple iCloud (*Public calendar*), Fastmail, Proton, Nextcloud and any CalDAV server. Repeating events, skipped dates, moved occurrences and time zones (including Outlook's Windows names) are read by `web/calendars.js`, the same code in the browser and on the server.
+
+### Adding a kind of calendar
+
+Everything is written to make this one function:
+
+- **Read on the server** (needs a password or a sign-in): add an entry to `KINDS` in `server/integrations/mycalendars.js` with `check(input)` and `events(settings, {from, to})`. Return events as `{id, title, start, end, allDay, where, url}` (epoch milliseconds, https links only). If the service answers in JSON, `Cal.fromAny(answer)` already understands the usual field names (Google, Microsoft Graph, Calendly and most others).
+- **Read in the browser**: add an entry to `CAL_TYPES` in `web/app.js` with `name`, `ok()`, `add(anchor)` and `events(calendar, {from, to})`.
+
 ## Slack
 
 Create an "incoming webhook" in Slack for the channel, paste its address, pick what to report. Typing saves a page many times; one line is sent per item once it has been quiet for 20 seconds. Only titles and comment text are sent, never page content.
