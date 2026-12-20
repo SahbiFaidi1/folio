@@ -382,20 +382,81 @@ img.iimg{width:1.1em;height:1.1em;object-fit:contain;vertical-align:-0.15em;bord
 #pop .icp{display:flex;gap:6px;padding:2px 2px 6px;position:sticky;top:-6px;background:var(--pop);z-index:1}#pop .icp input{flex:1}#pop .icg{display:grid;grid-template-columns:repeat(10,1fr);gap:1px;padding:0 4px}#pop .ic{font-size:20px;height:32px;border-radius:4px;padding:0}#pop .ic:hover{background:var(--hov)}
 #pop .tp i,#pop .fn i{margin-left:auto;font-style:normal;color:var(--faint);padding:0 4px;border-radius:4px;cursor:pointer}#pop .tp i:hover,#pop .fn i:hover{background:var(--hov);color:var(--ink)}#pop .fn{position:relative}#pop .fn i{position:absolute;top:2px;right:2px}.ct img[src^="files/"]{max-width:100%;border-radius:4px;display:block;margin:6px 0}
 #pop .opt.tp{align-items:flex-start;padding:6px 8px;min-height:0}#pop .tp .tpi{font-size:20px;line-height:1.2}#pop .tp b{display:block;font-weight:500}#pop .tp small{display:block;color:var(--faint);font-size:12px}
+
+/* ---- Notion's current sidebar, Home and Library ---- */
+#stop{display:flex;align-items:center;gap:2px;padding:8px 8px 4px 8px}
+.sic{width:28px;height:28px;display:grid;place-items:center;border-radius:6px;color:var(--mute);padding:0;position:relative;flex:none}
+.sic:hover,.stab:hover{background:var(--hov)}.sic svg,.stab svg{width:18px;height:18px;fill:currentColor}
+#inboxN{position:absolute;top:0;right:-2px;min-width:15px;height:15px;border-radius:8px;background:#eb5757;color:#fff;font:600 9px/15px var(--font);font-style:normal;padding:0 3px}
+.sbox{display:flex;align-items:center;margin:4px 8px 6px;height:30px;padding:0 6px 0 9px;border-radius:7px;border:1px solid var(--line2);color:var(--faint);font-size:14px;text-align:left}
+.sbox kbd{margin-left:auto;font:11px var(--font);color:var(--faint);background:var(--hov);border-radius:4px;padding:1px 5px}
+.sbox:hover{background:var(--hov)}
+#stabs{display:flex;gap:2px;padding:0 8px 2px}
+.stab{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border-radius:7px;color:var(--mute);font-size:14px;font-weight:600}
+.stab span{display:none}.stab.on{background:var(--hov2);color:var(--ink)}.stab.on span{display:inline}
+#ws{display:flex;align-items:center;gap:2px;height:auto;padding:8px 8px 10px;margin:0;border-top:1px solid var(--line);border-radius:0}
+.wsb{display:flex;align-items:center;gap:8px;padding:3px 6px;border-radius:6px;color:var(--ink);font-size:14px;font-weight:500;min-width:0}
+.wsb:hover{background:var(--hov)}.wsb svg{width:14px;height:14px;fill:var(--faint);flex:none}.wsb span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ti.sx .ic svg{width:16px;height:16px;fill:currentColor;vertical-align:-3px}
+.cal31{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:3px;background:#4285f4;color:#fff;font:700 9px var(--font)}
+#app.nosb{grid-template-columns:0 minmax(0,1fr)}#app.nosb #side{visibility:hidden}#app.nosb #menu{display:inline-block}
+#top #avs{display:flex;align-items:center;margin-right:8px}#avs .av{margin-left:-5px;box-shadow:0 0 0 2px var(--bg)}#avs small{margin-left:6px;color:var(--mute);font-size:14px}
+.tbt{display:inline-flex;align-items:center;gap:6px;font-size:14px;color:var(--ink);padding:0 8px;height:28px;border-radius:6px}
+#bLink svg{width:18px;height:18px;fill:currentColor}
+.av{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:light-dark(#e9e5e3,#3a3a3a);color:var(--ink);font:600 9px var(--font);flex:none;vertical-align:-4px;margin-right:5px}
+.home{max-width:688px;padding:0 24px 120px}
+#who{display:none!important}#top [hidden]{display:none!important}
+.home h1{font-size:30px;margin:56px 0 30px}
+.home h2{font-size:14px;color:var(--mute);margin:34px 0 12px 6px;font-weight:500;gap:8px}
+.home h2 .hi svg{width:16px;height:16px;fill:currentColor;vertical-align:-3px}.home h2 .hin{margin-left:auto;font-weight:400;color:var(--faint)}
+.cards.rv{grid-auto-columns:102px;gap:12px}
+.hc{height:102px;border-radius:14px;position:relative}
+.hc .hb{height:32px;overflow:hidden}.hc .hb img{width:100%;height:100%;object-fit:cover}
+.hc .he{position:absolute;left:10px;top:20px;bottom:auto;font-size:22px}.hc .he.hd svg{width:20px;height:20px;fill:var(--faint)}
+.hc b{padding:16px 10px 0;font-size:13px}.hc small{margin:auto 10px 9px;display:flex;align-items:center;font-size:11px}
+.hbox{background:var(--card);border-radius:14px;box-shadow:var(--cshadow);overflow:hidden;font-size:14px}
+.hbox.two{display:grid;grid-template-columns:1fr 1fr;min-height:180px}
+.hbox .hl{padding:22px;display:flex;flex-direction:column;gap:10px;color:var(--mute);border-right:1px solid var(--line)}
+.hbox .hl .big svg{width:30px;height:30px;fill:var(--faint)}.hbox .hl b{color:var(--ink);font-weight:500}.hbox .hl p{margin:0}
+.hbox a{color:var(--acc);cursor:pointer;text-decoration:none}
+.hbox .hr{padding:14px 16px}.smp{opacity:.55;pointer-events:none}
+.ev{display:grid;grid-template-columns:62px 2px 1fr;gap:10px;margin:8px 0 18px;font-size:13px}.ev i{background:var(--line2)}.ev small{color:var(--faint)}
+.tk{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 4px;font-size:13px;border-bottom:1px solid var(--line);color:var(--ink)}
+.tk span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tk small{color:var(--mute);font-size:12px}.tk small+small{width:64px;text-align:right}
+.tk.hd{color:var(--faint);font-size:12px}.tk.hd span,.tk.hd small{color:var(--faint)}
+.tk[data-nav]{cursor:pointer}.tk[data-nav]:hover{background:var(--hov)}.tk.nt{color:var(--faint);border:0;cursor:pointer}
+.cbx{width:14px;height:14px;border:1.5px solid var(--faint);border-radius:3px;flex:none}
+.hbox:not(.two){padding:8px 14px}.hhd{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 8px;font-size:13px}.hhd a b{color:var(--ink);font-weight:600}
+.h2c{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.lstb{height:190px;overflow:auto;padding:8px 6px!important}
+.hli{display:flex;gap:8px;align-items:center;padding:4px 8px;border-radius:6px;cursor:pointer;color:var(--ink);font-size:14px;font-weight:500}.hli:hover{background:var(--hov)}.hli span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cards.lc,.cards.tc{grid-auto-columns:170px;gap:12px}
+.lcard,.tcard{border-radius:12px;background:var(--card);box-shadow:var(--cshadow);overflow:hidden;display:flex;flex-direction:column;text-decoration:none;color:var(--ink);cursor:pointer;height:155px}
+.lcard .lci{height:88px;display:grid;place-items:center;font-size:34px}
+.lcard b,.tcard b{padding:8px 10px 0;font-size:13px;font-weight:600;line-height:1.3}
+.lcard small,.tcard small{padding:4px 10px 0;color:var(--faint);font-size:12px;display:flex;gap:4px;align-items:center}.lcard small svg{width:12px;height:12px;fill:currentColor}
+.tcard .tcp{margin:10px 10px 0 18px;flex:1;border-radius:6px 6px 0 0;background:var(--hov)}
+.lib{max-width:1100px;margin:0 auto;padding:40px 48px 120px}
+.lib h1{font-size:30px;font-weight:700;margin:0 0 16px;color:var(--ink2)}
+.ltabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:12px;flex-wrap:wrap}
+.ltabs a{padding:4px 10px;border-radius:6px;color:var(--mute);font-size:14px;cursor:pointer;text-decoration:none}.ltabs a.on{background:var(--hov2);color:var(--ink)}.ltabs a:hover{background:var(--hov)}
+.ltbl{width:100%;border-collapse:collapse;font-size:14px}.ltbl th{text-align:left;color:var(--faint);font-weight:400;padding:6px 8px;border-bottom:1px solid var(--line)}
+.ltbl td{padding:6px 8px;border-bottom:1px solid var(--line);color:var(--ink)}.ltbl tr[data-nav],.ltbl tr[data-a]{cursor:pointer}.ltbl tr[data-nav]:hover td,.ltbl tr[data-a]:hover td{background:var(--hov)}
+.ltbl .sub td:first-child{padding-left:34px}.lgrp{font-size:14px;color:var(--mute);margin:14px 0 6px;font-weight:500}
+@media (max-width:760px){.hbox.two,.h2c{grid-template-columns:1fr}.hbox .hl{border-right:0;border-bottom:1px solid var(--line)}.lib{padding:20px 18px 100px}}
 </style>
 </head>
 <body>
 <div id="app">
  <aside id="side">
-  <div id="ws"><div class="logo">F</div><div><span id="wsName">Folio</span><small id="who">Workspace</small></div></div>
-  <button class="sbtn" id="bSearch"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 3a5.5 5.5 0 0 1 4.38 8.83l3.65 3.64-.99 1-3.65-3.65A5.5 5.5 0 1 1 8.5 3Zm0 1.4a4.1 4.1 0 1 0 0 8.2 4.1 4.1 0 0 0 0-8.2Z"/></svg> Search <kbd>⌘K</kbd></button>
-  <button class="sbtn" id="bHome"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.8 17.5 9v8.2h-5.3v-5H7.8v5H2.5V9L10 2.8Zm0 1.8L3.9 9.7v6.1h2.5v-5h7.2v5h2.5V9.7L10 4.6Z"/></svg> Home</button>
-  <button class="sbtn" id="bNew"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M14.6 2.6a2 2 0 0 1 2.8 2.8l-8 8-3.6.9.9-3.6 7.9-8.1Zm1.8 1a.6.6 0 0 0-.8 0L7.9 11.3l-.3 1.1 1.1-.3 7.7-7.7a.6.6 0 0 0 0-.8ZM3 5h6v1.4H4.4v9.2h9.2V11H15v6H3V5Z"/></svg> New page</button>
+  <div id="stop"><button class="sic" id="bCollapse" title="Close sidebar" aria-label="Close sidebar"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3V4Zm1.4 1.4v9.2h3.2V5.4H4.4Zm4.6 0v9.2h6.6V5.4H9Z"/></svg></button><span style="flex:1"></span><button class="sic" id="bInbox" title="Inbox" aria-label="Inbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11.5 5 4h10l2 7.5V16H3v-4.5Zm1.6.1v3h10.8v-3h-3.2a2.2 2.2 0 0 1-4.4 0H4.6Zm.2-1.4h3.8l.4.6a.8.8 0 0 0 1.6 0l.4-.6h3.8l-1.4-4.8H6.2l-1.4 4.8Z"/></svg><i id="inboxN" hidden></i></button><button class="sic" id="bNew" title="New page" aria-label="New page"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14.6 2.6a2 2 0 0 1 2.8 2.8l-8 8-3.6.9.9-3.6 7.9-8.1Zm1.8 1a.6.6 0 0 0-.8 0L7.9 11.3l-.3 1.1 1.1-.3 7.7-7.7a.6.6 0 0 0 0-.8ZM3 5h6v1.4H4.4v9.2h9.2V11H15v6H3V5Z"/></svg></button></div>
+  <button id="bSearch" class="sbox">Search or ask<kbd>⌘K</kbd></button>
+  <div id="stabs"><button class="stab on" id="bHome" title="Home"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.8 17.5 9v8.2h-5.3v-5H7.8v5H2.5V9L10 2.8Zm0 1.8L3.9 9.7v6.1h2.5v-5h7.2v5h2.5V9.7L10 4.6Z"/></svg><span>Home</span></button><button class="stab" id="bChat" title="Ask AI" aria-label="Ask AI"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3c4.1 0 7.3 2.7 7.3 6.2S14.1 15.4 10 15.4c-.8 0-1.6-.1-2.3-.3L4 16.8l.9-3.1C3.6 12.6 2.7 11 2.7 9.2 2.7 5.7 5.9 3 10 3Zm0 1.4c-3.4 0-5.9 2.2-5.9 4.8 0 1.4.7 2.7 1.9 3.6l.4.3-.4 1.3 1.6-.7.3.1c.7.2 1.4.3 2.1.3 3.4 0 5.9-2.2 5.9-4.8S13.4 4.4 10 4.4Z"/></svg></button><button class="stab" id="bCal" title="Calendar" aria-label="Calendar"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 2.5h1.4V4h5.2V2.5H14V4h2.5v13h-13V4H6V2.5ZM4.9 5.4v1.4h10.2V5.4H4.9Zm0 2.8v7.4h10.2V8.2H4.9Zm1.6 1.3h1.6v1.6H6.5V9.5Zm2.7 0h1.6v1.6H9.2V9.5Zm2.7 0h1.6v1.6h-1.6V9.5ZM6.5 12h1.6v1.6H6.5V12Zm2.7 0h1.6v1.6H9.2V12Z"/></svg></button></div>
   <div id="tree"></div>
-  <button class="sbtn" id="bTrash" style="margin-bottom:8px"><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 2.5h5l.6 1.5h3.4v1.4h-1.1l-.8 11.1H5.4L4.6 5.4H3.5V4h3.4l.6-1.5Zm-1.5 2.9.7 9.7h6.6l.7-9.7H6Z"/></svg> Trash</button>
+  <div id="ws"><button id="bWs" class="wsb" title="Workspace"><div class="logo">F</div><span id="wsName">Folio</span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7.5 10 12l4.5-4.5 1 1L10 14 4.5 8.5l1-1Z"/></svg></button><small id="who" hidden>Workspace</small><span style="flex:1"></span><button class="sic" id="bHelp" title="Help" aria-label="Help"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15Zm0 1.4a6.1 6.1 0 1 0 0 12.2 6.1 6.1 0 0 0 0-12.2Zm-.1 8.6a.9.9 0 1 1 0 1.8.9.9 0 0 1 0-1.8ZM10 5.5c1.5 0 2.6 1 2.6 2.3 0 1-.6 1.6-1.4 2-.5.3-.5.5-.5.9v.3H9.3v-.4c0-.9.4-1.4 1.1-1.8.5-.3.8-.5.8-1 0-.5-.5-.9-1.2-.9-.7 0-1.2.4-1.3 1.1L7.4 8c.2-1.5 1.3-2.5 2.6-2.5Z"/></svg></button><button class="sic" id="bLib" title="Library" aria-label="Library"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm8 0a3 3 0 1 1 0 6 3 3 0 0 1 0-6ZM6 11a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm8 0a3 3 0 1 1 0 6 3 3 0 0 1 0-6ZM6 4.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm8 0a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2ZM6 12.4a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Zm8 0a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z"/></svg></button></div>
  </aside>
  <main id="main">
-  <div id="top"><button id="menu" aria-label="Menu">☰</button><nav id="crumbs"></nav><span id="edited" class="hint" style="font-size:14px;margin-right:6px"></span><button id="bCm" title="Comments" hidden>💬</button><button id="bFav" title="Favorite">☆</button><button id="bMore" title="More">•••</button></div>
+  <div id="top"><button id="menu" aria-label="Menu">☰</button><nav id="crumbs"></nav><span id="edited" class="hint" style="font-size:14px;margin-right:6px"></span><span id="avs"></span><button id="bShare" class="tbt" hidden>Share</button><button id="bLink" title="Copy link" aria-label="Copy link" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.3 11.7a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-.9.9 1 1 .9-.9a1.6 1.6 0 0 1 2.2 2.2l-2.6 2.6a1.6 1.6 0 0 1-2.2 0l-1 1Zm3.4-3.4a3 3 0 0 0-4.2 0L4.9 10.9a3 3 0 0 0 4.2 4.2l.9-.9-1-1-.9.9a1.6 1.6 0 0 1-2.2-2.2l2.6-2.6a1.6 1.6 0 0 1 2.2 0l1-1Z"/></svg></button><button id="bCm" title="Comments" hidden>💬</button><button id="bFav" title="Favorite">☆</button><button id="bMore" title="More">•••</button></div>
   <div id="scroll"><div id="view"><div id="load">Loading the workspace…<div class="pb"><i id="pbi"></i></div><div id="pbt" class="hint"></div></div></div></div>
  </main>
 </div>

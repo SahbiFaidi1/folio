@@ -8,9 +8,13 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 
 | Function | Code (`web/app.js` unless noted) | Status |
 |---|---|---|
-| Sidebar: Favorites, Private, Teamspaces, Shared, Trash | `drawTree`, `treeItem` | Pass |
+| Sidebar: search box, Home / chat / calendar tabs, Upcoming events, Agents, Favorites, Private, Teamspaces, View all, workspace menu with Trash | `drawTree`, `treeItem` | Pass |
+| Collapse and reopen the sidebar | `#bCollapse`, `#menu` | Pass |
+| Library: Teamspaces, Recents, Favorites, Shared, Private | `libraryView` | Pass |
+| Top bar: teamspace in the breadcrumb, who has access, Share, copy link | `crumbs`, `#bShare`, `#bLink` | Pass |
 | Expand / collapse a page or a teamspace | actions `tw`, `tsp` | Pass |
-| Home with recently visited, teamspace cards, latest edits | `homeView` | Pass |
+| Home: recently visited, upcoming events, my tasks, a pinned database, suggested, trending, featured templates | `homeView`, `myTasks`, `dbChooser` | Pass |
+| Calendar sync for Upcoming events | | Missing |
 | Breadcrumbs, "Edited by … just now" | `crumbs`, `setEdited` | Pass |
 | Search dialog (button and Cmd/Ctrl+K), titles, body text, database rows | `openSearch`, `searchAll` | Pass |
 | Escape closes menus and dialogs | key handler | Pass |

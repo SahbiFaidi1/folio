@@ -33,7 +33,7 @@ const FILE_RE = /^files\/[A-Za-z0-9_-]{22}$/;
 // A cover or gallery picture that fails to load (a dropped connection, a slow app window) is tried once more,
 // then hidden, so the page never shows a broken-image icon.
 document.addEventListener('error', e => {
-  const im = e.target; if (!(im instanceof HTMLImageElement) || !im.closest('.cover, .gi')) return;
+  const im = e.target; if (!(im instanceof HTMLImageElement) || !im.closest('.cover, .gi, .hb')) return;
   if (im.dataset.retry) {im.style.display = 'none'; return}
   im.dataset.retry = '1'; const s = im.getAttribute('src') || '';
   setTimeout(() => {im.src = s + (s.includes('?') ? '&' : '?') + 'r=' + Date.now()}, 800);
@@ -310,8 +310,11 @@ function treeItem(id, d) {
 function drawTree() {
   const favs = S.favs.filter(id => kindOf(id) && !gone(id));
   const sec = (t, add) => `<div class="sec">${t}${add ? `<button class="sadd" data-a="${add}" title="New page">＋</button>` : ''}</div>`;
-  const priv = roots('Private'), shared = roots('Shared');
-  let h = favs.length ? sec('Favorites') + favs.map(id => treeItem(id, 0)).join('') : '';
+  const item = (ic, t, a) => `<div class="ti sx" style="--d:0" data-a="${a}"><span class="ib"><span class="ic">${ic}</span></span><span class="tt">${esc(t)}</span></div>`;
+  const priv = roots('Private');
+  let h = sec('Upcoming events') + item('<span class="cal31">31</span>', 'Connect your calendar', 'hcal');
+  h += sec('Agents') + item(ICO.agent, 'New agent', 'agent');
+  if (favs.length) h += sec('Favorites') + favs.map(id => treeItem(id, 0)).join('');
   h += sec('Private', 'newpriv') + (priv.length ? priv.map(id => treeItem(id, 0)).join('') : '<div class="ti empty" style="--d:0"><span class="tt">No pages inside</span></div>');
   h += sec('Teamspaces');
   for (const sp of spaces()) {
@@ -319,22 +322,28 @@ function drawTree() {
     h += `<div class="ti tsp" style="--d:0" data-a="tsp" data-id="${esc(k)}"><span class="ic"><span class="tsl">${esc(sp[0])}</span></span><span class="tt">${esc(sp)}</span><button class="add" data-a="newteam" data-id="${esc(sp)}" title="New page in ${esc(sp)}">＋</button></div>`;
     if (open) h += r.map(id => treeItem(id, 1)).join('');
   }
-  if (shared.length) h += sec('Shared') + shared.map(id => treeItem(id, 0)).join('');
+  h += item('···', 'View all', 'lib');
   $('#tree').innerHTML = h;
 }
 function revealInTree(id) {let p = parentOf(id), n = 0; while (p && n++ < 20) {S.open.add(p); p = parentOf(p)} LS.set('open', [...S.open])}
 
 /* ---------- routing ---------- */
+const WSNAME = () => $('#wsName')?.textContent || 'Workspace';
 const go = id => {location.hash = id ? 'p-' + id : ''; $('#app').classList.remove('open')};
 function route() {
   const h = location.hash.slice(1);
-  S.cur = h.startsWith('p-') ? h.slice(2) : h === 'trash' ? 'trash' : '';
-  if (S.cur && S.cur !== 'trash') {revealInTree(S.cur); S.recent = [S.cur, ...S.recent.filter(x => x !== S.cur)].slice(0, 12); LS.set('recent', S.recent)}
+  S.cur = h.startsWith('p-') ? h.slice(2) : h === 'trash' || h.startsWith('library') ? h : '';
+  if (S.cur && S.cur !== 'trash' && !S.cur.startsWith('library')) {revealInTree(S.cur); S.recent = [S.cur, ...S.recent.filter(x => x !== S.cur)].slice(0, 12); LS.set('recent', S.recent); S.recentAt[S.cur] = Date.now(); LS.set('recentAt', S.recentAt)}
+  for (const b of document.querySelectorAll('.stab')) b.classList.toggle('on', b.id === 'bHome' && !S.cur);
   S.editing = null; CM.draft = null; render(); $('#scroll').scrollTop = 0; drawComments();
 }
 function crumbs() {
   const c = []; let x = S.cur, n = 0; while (x && kindOf(x) && n++ < 12) {c.unshift(x); x = parentOf(x)}
-  $('#crumbs').innerHTML = c.map(id => `<a data-nav="${id}"><span class="cic">${esc(iconOf(id))}</span>${esc(titleOf(id))}</a>`).join('<span>/</span>') || '<a data-nav="">🏠 Home</a>';
+  const sp = c.length ? spaceOf(c[0]) : '', lib = String(S.cur).startsWith('library'), team = sp && sp !== 'Private' && sp !== 'Shared' && spaces().includes(sp);
+  $('#crumbs').innerHTML = lib ? '<a href="#library">Library</a>' : S.cur === 'trash' ? '<a>Trash</a>' : (team ? `<a href="#library/teamspaces"><span class="cic"><span class="tsl">${esc(sp[0])}</span></span>${esc(sp)}</a><span>/</span>` : '') + (c.map(id => `<a data-nav="${id}"><span class="cic">${esc(iconOf(id))}</span>${esc(titleOf(id))}</a>`).join('<span>/</span>') || '');
+  const onPage = c.length > 0; $('#bShare').hidden = $('#bLink').hidden = !onPage;
+  const ppl = onPage && sp !== 'Private' && S.loc.get(c[0]) !== 'mine' && S.loc.get(c[0]) !== 'owner' ? [...new Set(Object.values(S.users || {}))] : onPage ? [S.myName || 'You'] : [];
+  $('#avs').innerHTML = ppl.slice(0, 4).map(n => `<span class="av" title="${esc(n)}">${esc(String(n).trim()[0] || '?').toUpperCase()}</span>`).join('') + (ppl.length > 4 ? `<small>+${ppl.length - 4}</small>` : '');
   $('#bFav').textContent = S.favs.includes(S.cur) ? '★' : '☆'; updCmBtn();
 }
 let refreshT;
@@ -356,25 +365,127 @@ function render(keep) {
   if (E.id) {flushSave(); E.id = null; E.el = null} menu.close();
   const y = $('#scroll').scrollTop; mounted = []; drawTree(); crumbs();
   const v = $('#view'); const id = S.cur;
-  if (!id) homeView(v); else if (id === 'trash') trashView(v); else {
+  if (!id) homeView(v); else if (id === 'trash') trashView(v); else if (id.startsWith('library')) libraryView(v, id.split('/')[1] || 'teamspaces'); else {
     const k = kindOf(id);
     if (!k) v.innerHTML = `<div class="pg"><div class="top-pad"></div><h1 class="ttl">Page not found</h1><p class="hint">It may have been deleted, or you may not have access to it.</p><button class="btn" data-nav="">Go home</button></div>`;
     else if (k === 'db') dbPage(v, id); else pageView(v, id);
   }
   if (keep) $('#scroll').scrollTop = y;
 }
+/* ---------- Home, laid out like Notion's: recent pages, events, tasks, a pinned database, suggestions ---------- */
+const LEARN = [];
+const CAL = {t: 'Connect your calendar', p: 'See your next meetings here and take notes in a page.', b: 'Connect a calendar', none: 'Calendar sync is not built yet. It is on the roadmap.'};
+const TPL_BY = 'Template';
+const shortDate = (t, year) => {const d = new Date(t); return d.toLocaleDateString('en-US', {month: 'short', day: 'numeric', ...(year || d.getFullYear() !== new Date().getFullYear() ? {year: 'numeric'} : {})})};
+const ICO = {
+  clock: '<svg viewBox="0 0 20 20"><path d="M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14Zm0 1.4a5.6 5.6 0 1 0 0 11.2 5.6 5.6 0 0 0 0-11.2Zm.7 1.8v3.5l2.6 1.6-.7 1.2-3.3-2V6.2h1.4Z"/></svg>',
+  cal: '<svg viewBox="0 0 20 20"><path d="M6 2.5h1.4V4h5.2V2.5H14V4h2.5v13h-13V4H6V2.5ZM4.9 7.2v8.4h10.2V7.2H4.9Z"/></svg>',
+  check: '<svg viewBox="0 0 20 20"><path d="M4 3.5h12v13H4v-13Zm1.4 1.4v10.2h9.2V4.9H5.4Zm8.2 2.6-4.4 5.2-2.7-2.5 1-1 1.6 1.5 3.4-4.1 1.1.9Z"/></svg>',
+  table: '<svg viewBox="0 0 20 20"><path d="M3 4h14v12H3V4Zm1.4 1.4v2.4h11.2V5.4H4.4Zm0 3.8v5.4h3.4V9.2H4.4Zm4.8 0v5.4h6.4V9.2H9.2Z"/></svg>',
+  bulb: '<svg viewBox="0 0 20 20"><path d="M10 2.5a5.5 5.5 0 0 1 3.2 10V14H6.8v-1.5A5.5 5.5 0 0 1 10 2.5Zm0 1.4a4.1 4.1 0 0 0-2.4 7.4l.6.4v1h3.6v-1l.6-.4A4.1 4.1 0 0 0 10 3.9ZM7.5 15.2h5v1.4h-5v-1.4Z"/></svg>',
+  trend: '<svg viewBox="0 0 20 20"><path d="M12 5h5v5h-1.4V7.4l-5.1 5.1-3-3-4 4-1-1 5-5 3 3 4.1-4.1H12V5Z"/></svg>',
+  book: '<svg viewBox="0 0 20 20"><path d="M3 4h5a2.5 2.5 0 0 1 2 1 2.5 2.5 0 0 1 2-1h5v11h-5a1.1 1.1 0 0 0-1.1 1.1H9.1A1.1 1.1 0 0 0 8 15H3V4Zm1.4 1.4v8.2H8c.4 0 .9.1 1.3.3V6.5c0-.6-.5-1.1-1.1-1.1H4.4Zm11.2 0h-3.8c-.6 0-1.1.5-1.1 1.1v7.4c.4-.2.9-.3 1.3-.3h3.6V5.4Z"/></svg>',
+  tpl: '<svg viewBox="0 0 20 20"><path d="M4 3h8l4 4v10H4V3Zm1.4 1.4v11.2h9.2V7.8h-3.4V4.4H5.4Zm7.2 1v1h1l-1-1Z"/></svg>',
+  doc: '<svg viewBox="0 0 20 20"><path d="M5 2.5h6.5L15 6v11.5H5v-15Zm1.4 1.4v12.2h7.2V7h-3V3.9H6.4Zm1.2 6h4.8v1.3H7.6V9.9Zm0 2.6h4.8v1.3H7.6v-1.3Z"/></svg>',
+  agent: '<svg viewBox="0 0 20 20"><path d="M9.3 2.5h1.4v2h3.8A2.5 2.5 0 0 1 17 7v6.5a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 3 13.5V7a2.5 2.5 0 0 1 2.5-2.5h3.8v-2ZM5.5 5.9A1.1 1.1 0 0 0 4.4 7v6.5c0 .6.5 1.1 1.1 1.1h9c.6 0 1.1-.5 1.1-1.1V7c0-.6-.5-1.1-1.1-1.1h-9ZM7.5 8.4a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2Zm5 0a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2Z"/></svg>'
+};
+const coverOk = c => typeof c === 'string' && (/^img\/[\w./-]+$/.test(c) || FILE_RE.test(c)) ? c : '';
+const editOf = id => isDb(id) ? S.ovDbs.get(id) : S.ovPages.get(id) || S.ovRows.get(id);
+function rvCard(id) {
+  const p = page(id) || {}, cov = coverOk(p.cover), cg = LIB.coverCss(p.cover), o = editOf(id);
+  return `<div class="hc" data-nav="${id}"><div class="hb"${cg ? ` style="background:${esc(cg)}"` : ''}>${cov ? `<img src="${esc(cov)}" alt="">` : ''}</div>${hasIcon(id) ? `<span class="he">${esc(iconOf(id))}</span>` : `<span class="he hd">${ICO.doc}</span>`}<b>${esc(titleOf(id))}</b><small>${o && o.updatedAt ? `<span class="av" data-av="${esc(o.by || '')}"></span>${esc(shortDate(o.updatedAt))}` : ''}</small></div>`;
+}
+const sampleBox = (left, right) => `<div class="hbox two"><div class="hl">${left}</div><div class="hr smp" aria-hidden="true">${right}</div></div>`;
+function calBox() {
+  const d = Date.now(), f = t => shortDate(t), w = t => new Date(t).toLocaleDateString('en-US', {weekday: 'short'});
+  return sampleBox(`<span class="big">${ICO.cal}</span><b>${esc(CAL.t)}</b><p>${esc(CAL.p)}</p><a data-a="hcal">${esc(CAL.b)}</a>`,
+    `<div class="ev"><span>Today<br><small>${f(d)}</small></span><i></i><span>Team standup<br><small>9 AM · Office</small></span></div><div class="ev"><span>${w(d + 864e5)}<br><small>${f(d + 864e5)}</small></span><i></i><span>Project check-in<br><small>10 AM · Office</small></span></div>`);
+}
+const dateOf = v => !v ? '' : typeof v === 'string' ? v.slice(0, 10) : v.start ? String(v.start).slice(0, 10) : '';
+// Open rows assigned to me in the databases chosen as task sources.
+function myTasks() {
+  const src = [].concat(LS.get('taskSrc', [])).filter(id => isDb(id) && !gone(id)); if (!src.length) return null;
+  const me = (S.myName || '').trim().toLowerCase(), out = [];
+  for (const db of src) (dbMeta(db).sources || []).forEach((sc, i) => {
+    const sch = sc.schema || {}, keys = Object.keys(sch), ty = k => sch[k].type;
+    const ppl = keys.filter(k => ty(k) === 'person' || ty(k) === 'people'), st = keys.find(k => ty(k) === 'status'), cb = keys.find(k => ty(k) === 'checkbox'), dt = keys.find(k => ty(k) === 'date');
+    for (const r of rowsOf(db, i)) {
+      if (me && ppl.length && !ppl.some(k => [].concat(r.props?.[k] || []).some(u => userName(u).toLowerCase() === me))) continue;
+      if ((st && /done|complete|archiv|cancel/i.test(String(r.props?.[st] ?? ''))) || (cb && r.props?.[cb] === true)) continue;
+      out.push({id: r.id, title: r.title || 'Untitled', date: dateOf(dt && r.props?.[dt]), db: dbMeta(db).title || 'Untitled database'});
+    }
+  });
+  return out.sort((a, b) => (a.date || '9999') < (b.date || '9999') ? -1 : 1).slice(0, 8);
+}
+function tasksBox() {
+  const t = myTasks(); const row = (n, d, c, nav) => `<div class="tk"${nav ? ` data-nav="${nav}"` : ''}><i class="cbx"></i><span>${esc(n)}</span><small>${esc(d)}</small><small>${esc(c)}</small></div>`;
+  if (!t) return sampleBox(`<span class="big">${ICO.check}</span><p>See all your tasks across ${esc(WSNAME())} in one place.</p><a data-a="tsrc">Add task sources</a>`,
+    [['Sync with Lisa', 0, 'Work'], ['Review design docs', 1, 'Work'], ['Create color palette', 7, 'Work'], ['Book flights to New York', 0, 'Personal'], ['Dinner with Alex', 7, 'Personal']].map(([n, d, c]) => row(n, shortDate(Date.now() + d * 864e5, true), c)).join('') + '<div class="tk nt">＋ New task</div>');
+  return `<div class="hbox"><div class="hhd"><span class="hint">${t.length ? '' : 'Nothing open is assigned to you.'}</span><a data-a="tsrc">Task sources</a></div>${t.map(x => row(x.title, x.date ? shortDate(new Date(x.date + 'T00:00').getTime(), true) : '', x.db, x.id)).join('')}<div class="tk nt" data-a="tnew">＋ New task</div></div>`;
+}
+function viewBox() {
+  const id = LS.get('homeView', '');
+  if (!id || !isDb(id) || gone(id)) return sampleBox(`<span class="big">${ICO.table}</span><p>Pin a database view to quickly access it from Home.</p><a data-a="hview">Select database</a>`,
+    '<div class="tk hd"><span>Activity</span><small>Status</small></div>' + [['Wake up and freshen up', 'Done'], ['Have breakfast', 'In progress'], ['Work or study', 'Not started'], ['Have lunch', 'Not started'], ['Exercise', 'Not started']].map(([n, v]) => `<div class="tk"><span>${n}</span><small>${v}</small></div>`).join(''));
+  const sch = (dbMeta(id).sources || [])[0]?.schema || {}, st = Object.keys(sch).find(k => sch[k].type === 'status') || Object.keys(sch).find(k => sch[k].type === 'select');
+  return `<div class="hbox"><div class="hhd"><a data-nav="${id}"><b>${esc(iconOf(id))} ${esc(titleOf(id))}</b></a><a data-a="hview">Change</a></div><div class="tk hd"><span>Name</span><small>${esc(st || '')}</small></div>${rowsOf(id, 0).slice(0, 8).map(r => `<div class="tk" data-nav="${r.id}"><span>${esc(r.title || 'Untitled')}</span><small>${st ? esc(String(plainValue(r, st, sch[st]) ?? '')) : ''}</small></div>`).join('')}</div>`;
+}
+const shareable = id => id && kindOf(id) && !gone(id) && !isRow(id) && S.loc.get(id) !== 'mine' && S.loc.get(id) !== 'owner' && spaceOf(id) !== 'Private';
+function suggested() {
+  const seen = new Set(S.recent.slice(0, 6)), out = []; const add = id => {if (shareable(id) && !seen.has(id)) {seen.add(id); out.push(id)}};
+  for (const r of S.recent.slice(0, 6)) {for (const k of kindOf(r) && !isDb(r) ? childrenOf(r).slice(0, 3) : []) add(k); add(parentOf(r))}
+  for (const r of roots('General')) for (const k of childrenOf(r).slice(0, 2)) add(k);
+  return out.slice(0, 6);
+}
+function trending() {
+  const sc = new Map(), wk = Date.now() - 14 * 864e5; const bump = (id, n) => {if (shareable(id)) sc.set(id, (sc.get(id) || 0) + n)};
+  for (const [id, o] of S.ovPages) if (o.updatedAt > wk) bump(id, 3);
+  for (const [, c] of S.comments) if (!c.deleted && !c.moved && c.at > wk) bump(c.page, 2);
+  for (const sp of spaces()) for (const r of roots(sp)) {bump(r, .5); if (!isDb(r)) for (const k of childrenOf(r).slice(0, 4)) bump(k, .2)}
+  return [...sc].sort((a, b) => b[1] - a[1]).slice(0, 10).map(x => x[0]);
+}
+const lineItem = id => `<div class="hli" data-nav="${id}"><span>${esc(iconOf(id))}</span><span>${esc(titleOf(id))}</span></div>`;
 function homeView(v) {
   setEdited(null);
   const h = new Date().getHours(); const greet = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-  const edits = [...S.ovPages.entries(), ...S.ovRows.entries()].filter(([id, o]) => o.updatedAt && !o.deleted && kindOf(id)).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 10);
-  const card = (id, sub) => `<div class="hc" data-nav="${id}"><div class="hb"><span class="he">${esc(iconOf(id))}</span></div><b>${esc(titleOf(id))}</b><small>${esc(sub || '')}</small></div>`;
-  const rec = S.recent.filter(id => kindOf(id) && !gone(id)).slice(0, 10);
+  const rec = S.recent.filter(id => kindOf(id) && !gone(id)).slice(0, 12), sug = suggested(), tr = trending();
+  const sec = (ic, t, extra = '') => `<h2><span class="hi">${ICO[ic]}</span>${t}${extra}</h2>`;
   v.innerHTML = `<div class="home"><h1 id="greet">${greet}</h1>
-  <h2>🕘 Recently visited</h2><div class="cards">${(rec.length ? rec : roots('General').slice(0, 8)).map(id => card(id, pathOf(id).split(' / ')[0] || '')).join('')}</div>
-  <h2>📌 General</h2><div class="cards">${roots('General').map(id => card(id, isDb(id) ? 'Database' : childrenOf(id).length + ' pages')).join('')}</div>
-  <h2>✏️ Latest team edits</h2>${edits.length ? `<div class="lst">${edits.map(([id, o]) => `<div class="li" data-nav="${id}"><span>${esc(iconOf(id))}</span><span>${esc(titleOf(id))}</span><span class="lp hint" data-who="${esc(o.by || '')}">${ago(o.updatedAt)}</span></div>`).join('')}</div>` : '<p class="hint">No edits yet — nothing has been changed.</p>'}</div>`;
-  S.user?.me?.().then(me => {const g = $('#greet'); if (g && me && me.name) g.textContent = greet + ', ' + me.name.split(' ')[0]}).catch(() => {});
-  fillNames(v);
+  ${rec.length ? sec('clock', 'Recently visited') + `<div class="cards rv">${rec.map(rvCard).join('')}</div>` : ''}
+  ${sec('cal', 'Upcoming events')}${calBox()}
+  ${sec('check', 'My Tasks')}${tasksBox()}
+  ${sec('table', 'Home views')}${viewBox()}
+  <div class="h2c"><div>${sec('bulb', 'Suggested for you')}<div class="hbox lstb">${sug.map(lineItem).join('') || '<p class="hint">Visit a few pages and suggestions show up here.</p>'}</div></div><div>${sec('trend', 'Trending', `<span class="hin">In ${esc(WSNAME())}</span>`)}<div class="hbox lstb">${tr.map(lineItem).join('')}</div></div></div>
+  ${LEARN.length ? sec('book', 'Learn') + `<div class="cards lc">${LEARN.map(l => `<a class="lcard" href="${l.url}" target="_blank" rel="noopener"><div class="lci" style="background:${l.bg}">${l.ic}</div><b>${esc(l.t)}</b><small>${ICO.book}${esc(l.m)}</small></a>`).join('')}</div>` : ''}
+  ${sec('tpl', 'Featured templates')}<div class="cards tc">${LIB.TEMPLATES.slice(0, 6).map((t, i) => `<div class="tcard" data-a="htpl" data-id="${i}"><b>${esc(t.icon)} ${esc(t.name)}</b><small>${esc(TPL_BY)}</small><div class="tcp"${LIB.coverCss(t.cover) ? ` style="background:${esc(LIB.coverCss(t.cover))}"` : ''}></div></div>`).join('')}</div>
+  </div>`;
+  fillAvatars(v);
+}
+async function fillAvatars(el) {for (const e of el.querySelectorAll('[data-av]')) {const n = e.dataset.av ? await nameOf(e.dataset.av) : ''; e.textContent = (n || '?').trim()[0].toUpperCase(); e.title = n}}
+// A searchable list of databases: one to pin on Home, or several to read tasks from.
+function dbChooser(anchor, key, multi) {
+  openPop(anchor, `<div class="ph">${multi ? 'Task sources' : 'Pin a database'}</div><input type="text" placeholder="Search databases" aria-label="Search databases"><div class="ol" style="max-height:300px;overflow:auto"></div>`);
+  const inp = pop.querySelector('input');
+  const draw = () => {const q = inp.value.toLowerCase(), sel = new Set([].concat(LS.get(key, multi ? [] : ''))); pop.querySelector('.ol').innerHTML = allDbs().filter(id => titleOf(id).toLowerCase().includes(q)).slice(0, 50).map(id => `<button class="opt" data-db="${id}">${esc(iconOf(id))} ${esc(titleOf(id))}<span style="margin-left:auto">${sel.has(id) ? '✓' : ''}</span></button>`).join('') || '<div class="hint" style="padding:6px 10px">No databases match</div>'};
+  inp.oninput = draw; draw();
+  pop.onclick = e => {const b = e.target.closest('[data-db]'); if (!b) return; const id = b.dataset.db; if (multi) {const s = new Set([].concat(LS.get(key, []))); s.has(id) ? s.delete(id) : s.add(id); LS.set(key, [...s]); draw()} else {LS.set(key, id); closePop(); pop.onclick = null} if (!S.cur) render(true)};
+}
+/* ---------- Library: every teamspace, recent, favorite, shared and private page in one place ---------- */
+function libraryView(v, tab) {
+  setEdited(null);
+  const tabs = [['teamspaces', 'Teamspaces'], ['recents', 'Recents'], ['favorites', 'Favorites'], ['shared', 'Shared'], ['private', 'Private']];
+  const when = id => {const o = editOf(id); return o && o.updatedAt ? shortDate(o.updatedAt) : ''};
+  const list = (ids, col, val) => ids.length ? `<table class="ltbl"><tr><th>Name</th><th>${col}</th><th>Last edited</th></tr>${ids.map(id => `<tr data-nav="${id}"><td>${esc(iconOf(id))} ${esc(titleOf(id))}</td><td class="hint">${esc(val(id))}</td><td class="hint">${esc(when(id))}</td></tr>`).join('')}</table>` : '<p class="hint">Nothing here yet.</p>';
+  let body = '';
+  if (tab === 'teamspaces') {
+    const people = new Set(Object.values(S.users || {})).size; S.libOpen = S.libOpen || new Set();
+    const rows = spaces().filter(sp => sp === 'General' || roots(sp).length).map(sp => {const open = S.libOpen.has(sp); return `<tr data-a="libsp" data-id="${esc(sp)}"><td>${open ? '▾' : '▸'} <span class="tsl">${esc(sp[0])}</span> ${esc(sp)}</td><td class="hint"></td><td class="hint">${sp === 'General' ? 'Default' : 'Members'}</td><td class="hint">${sp === 'General' && people ? people : ''}</td></tr>` + (open ? roots(sp).map(id => `<tr class="sub" data-nav="${id}"><td>${esc(iconOf(id))} ${esc(titleOf(id))}</td><td></td><td></td><td></td></tr>`).join('') : '')}).join('');
+    body = `<div class="lgrp">Your teamspaces</div><table class="ltbl"><tr><th>Name</th><th>Description</th><th>Access</th><th>Members</th></tr>${rows}</table>`;
+  } else if (tab === 'recents') body = list(S.recent.filter(id => kindOf(id) && !gone(id)), 'Visited', id => S.recentAt[id] ? ago(S.recentAt[id]) : '');
+  else if (tab === 'favorites') body = list(S.favs.filter(id => kindOf(id) && !gone(id)), 'Location', id => pathOf(id) || spaceOf(id));
+  else if (tab === 'shared') body = list(roots('Shared'), 'Location', () => 'Shared with you');
+  else body = list(roots('Private'), 'Location', () => 'Private');
+  v.innerHTML = `<div class="lib"><h1>Library</h1><div class="ltabs">${tabs.map(([k, t]) => `<a class="${k === tab ? 'on' : ''}" href="#library/${k}">${t}</a>`).join('')}</div>${body}</div>`;
 }
 async function fillNames(el) {for (const e of el.querySelectorAll('[data-who]')) {const id = e.dataset.who; if (id) {const n = await nameOf(id); e.textContent = n + ' · ' + e.textContent}}}
 function trashView(v) {
@@ -412,7 +523,7 @@ function propsPanel(id) {
   return `<div class="props">${Object.entries(sch).filter(([, s]) => s.type !== 'title' && !s.hidden).map(([n, s]) => `<div class="pr"><div class="pn"><span class="ti2">${typeIcon(s.type)}</span>${esc(label(n, s))}</div>${cell(r, n, s)}</div>`).join('')}<div class="pr"><div class="pn"><span class="ti2">↗</span>Database</div><div class="pv ro"><a class="rl" data-nav="${r.db}">${esc(m?.title || '')}</a></div></div></div>`;
 }
 const hasIcon = id => {const k = kindOf(id); const x = k === 'db' ? dbMeta(id) : k === 'row' ? (page(id) || row(id)) : page(id); return !!cleanIcon(x && x.icon)};
-function setEdited(o) {const e = $('#edited'); if (!e) return; e.textContent = o && o.updatedAt ? 'Edited ' + ago(o.updatedAt) : ''; if (o && o.by) nameOf(o.by).then(n => {if (e.textContent) e.textContent = 'Edited by ' + n + ' · ' + ago(o.updatedAt)})}
+function setEdited(o) {const e = $('#edited'); if (!e) return; const t = o && o.updatedAt; e.textContent = t ? 'Edited ' + (Date.now() - t < 864e5 ? ago(t) : shortDate(t)) : ''; e.title = ''; if (t && o.by) nameOf(o.by).then(n => {e.title = 'Edited by ' + n})}
 const TI = {
   title: '<text x="8" y="12" text-anchor="middle" font-size="10" font-weight="600" fill="currentColor" stroke="none">Aa</text>',
   text: '<path d="M3 4.5h10M3 8h10M3 11.5h6"/>', number: '<path d="M6 3l-1.5 10M11.5 3L10 13M3 6h10.5M2.5 10H13"/>',
@@ -688,7 +799,7 @@ function newPage(parent, parentType = 'page', space) {
   const id = newId(); if (!parent) S.loc.set(id, space && space !== 'Private' ? 'shared' : 'mine');
   savePage(id, {title: '', parent: parent || null, parentType: parent ? parentType : null, content: '', icon: '', deleted: false, ...(parent ? {} : {space: space || 'Private'})});
   if (parent) {S.open.add(parent); LS.set('open', [...S.open])}
-  go(id); setTimeout(() => $('#ttl')?.focus(), 120);
+  go(id); setTimeout(() => $('#ttl')?.focus(), 120); return id;
 }
 function newRow(dbId, extra = {}) {
   const st = vsOf(dbId); const id = newId(); saveRow(id, {db: dbId, src: st.src, title: '', props: extra}); go(id); setTimeout(() => $('#ttl')?.focus(), 120);
@@ -1338,7 +1449,7 @@ function wireEditor() {
 
 /* ---------- comments and discussions ----------
    comments/<id>: {page, root (thread's first comment id, null on the first), quote (text the thread is about, '' for the page), text, by, name, at, resolved, deleted, edited} */
-S.comments = new Map(); S.myName = '';
+S.comments = new Map(); S.myName = ''; S.recentAt = LS.get('recentAt', {});
 const CM = {showResolved: false, draft: null};
 const threadsOf = pid => {
   const all = [...S.comments.values()].filter(c => c.page === pid && !c.deleted);
@@ -1539,6 +1650,14 @@ document.addEventListener('click', e => {
       case 'tw': S.open.has(d.id) ? S.open.delete(d.id) : S.open.add(d.id); LS.set('open', [...S.open]); drawTree(); return;
       case 'addsub': newPage(d.id, isDb(d.id) ? 'database' : 'page'); return;
       case 'newpriv': newPage(null, 'page', 'Private'); return;
+      case 'hcal': toast(CAL.none); return;
+      case 'agent': openAi(); return;
+      case 'lib': location.hash = 'library/teamspaces'; return;
+      case 'libsp': {S.libOpen.has(d.id) ? S.libOpen.delete(d.id) : S.libOpen.add(d.id); render(true); return}
+      case 'tsrc': dbChooser(a, 'taskSrc', true); return;
+      case 'hview': dbChooser(a, 'homeView', false); return;
+      case 'tnew': {const db = [].concat(LS.get('taskSrc', [])).find(id => isDb(id) && !gone(id)); if (db) newRow(db); return}
+      case 'htpl': {const t = LIB.TEMPLATES[+d.id]; if (!t) return; const id = newPage(null, 'page', 'Private'); savePage(id, {content: t.content(), title: t.name, icon: t.icon, cover: t.cover || null}); return}
       case 'newteam': newPage(null, 'page', d.id); return;
       case 'tsp': {S.closed = S.closed || new Set(); S.closed.has(d.id) ? S.closed.delete(d.id) : S.closed.add(d.id); drawTree(); return}
       case 'pv': editProp(a, d.row, d.prop); return;
@@ -1576,10 +1695,18 @@ document.addEventListener('dragleave', e => {e.composedPath()[0]?.closest?.('[da
 document.addEventListener('drop', e => {const c = e.composedPath()[0]?.closest?.('[data-drop]'); if (!c) return; e.preventDefault(); c.classList.remove('drop'); const id = e.dataTransfer.getData('text/plain'); if (id && row(id)) saveRow(id, {props: {[c.dataset.g]: c.dataset.drop || null}})});
 document.addEventListener('keydown', e => {if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {e.preventDefault(); openSearch()} if (e.key === 'Escape') {closePop(); closeOv(); menu.close()}});
 addEventListener('hashchange', route);
-$('#bSearch').onclick = openSearch; $('#bHome').onclick = () => go(''); $('#bTrash').onclick = () => {location.hash = 'trash'};
+$('#bSearch').onclick = openSearch; $('#bHome').onclick = () => go('');
+$('#bLib').onclick = () => {location.hash = 'library/teamspaces'};
+$('#bChat').onclick = () => openAi(); $('#bCal').onclick = () => toast(CAL.none);
+$('#bCollapse').onclick = () => $('#app').classList.add('nosb');
+$('#bInbox').onclick = e => {e.stopPropagation(); const mine = new Set(allIds().filter(id => S.loc.get(id) !== 'shared' || editOf(id)?.by === S.me)); const list = [...S.comments.values()].filter(c => !c.deleted && !c.moved && c.page && kindOf(c.page) && c.by !== S.me).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 12); openPop(e.currentTarget, `<div class="ph">Inbox</div>${list.length ? list.map(c => `<button class="opt" data-go="${c.page}"><span>${esc(iconOf(c.page))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titleOf(c.page))}: ${esc(String(c.text || '').slice(0, 60))}</span></button>`).join('') : '<div class="hint" style="padding:6px 10px">No new comments from others.</div>'}`); pop.onclick = ev => {const b = ev.target.closest('[data-go]'); if (b) {closePop(); go(b.dataset.go)}}};
+$('#bWs').onclick = e => {e.stopPropagation(); openPop(e.currentTarget, `<div class="ph">${esc($('#who').textContent || 'Workspace')}</div><button class="opt" data-w="lib">▦ Library</button><button class="opt" data-w="trash">🗑 Trash</button>`); pop.onclick = ev => {const b = ev.target.closest('[data-w]'); if (!b) return; closePop(); location.hash = b.dataset.w === 'trash' ? 'trash' : 'library/teamspaces'}};
+$('#bHelp').onclick = () => toast('Help: see README.md and the docs folder that come with the app.');
+$('#bShare').onclick = e => {e.stopPropagation(); const id = S.cur, sp = spaceOf(id); const priv = sp === 'Private' || ['mine', 'owner'].includes(S.loc.get(id)); openPop(e.currentTarget, `<div class="ph">Share</div><div style="padding:4px 10px 8px;font-size:13px;max-width:280px">${priv ? 'Only you can see this page. Move it into a teamspace to share it.' : `Everyone in ${esc(WSNAME())} can see and edit this page.`}</div><button class="opt" data-s="copy">🔗 Copy link</button>`); pop.onclick = ev => {if (ev.target.closest('[data-s]')) {closePop(); $('#bLink').click()}}};
+$('#bLink').onclick = () => {const u = location.href.split('#')[0] + '#p-' + S.cur; navigator.clipboard?.writeText(u).then(() => toast('Copied link to this page'), () => toast(u))};
 wireEditor(); $('#cp').addEventListener('click', cpClick); $('#cp').addEventListener('keydown', cpKey); $('#cp').addEventListener('input', cpInput); $('#bCm').onclick = () => $('#cp').classList.contains('on') ? closeComments() : openComments();
 $('#bNew').onclick = () => newPage(null, 'page', 'Private');
-$('#menu').onclick = () => $('#app').classList.toggle('open');
+$('#menu').onclick = () => {if ($('#app').classList.contains('nosb')) $('#app').classList.remove('nosb'); else $('#app').classList.toggle('open')};
 $('#bFav').onclick = () => {if (!S.cur || S.cur === 'trash') return; S.favs = S.favs.includes(S.cur) ? S.favs.filter(x => x !== S.cur) : [S.cur, ...S.favs]; LS.set('favs', S.favs); drawTree(); crumbs()};
 $('#bMore').onclick = e => {const id = S.cur; if (!id || !kindOf(id)) return; e.stopPropagation(); openPop(e.currentTarget, `<button class="opt" data-x="copy">🔗 Copy link to this page</button><button class="opt" data-x="md">⧉ Copy page as Markdown</button><button class="opt" data-x="id">#️⃣ Copy page id</button>${isDb(id) ? '' : '<button class="opt" data-x="cmts">💬 Comments</button><button class="opt" data-x="mdedit">⌗ Edit as Markdown</button><button class="opt" data-x="wide">↔ ' + (page(id)?.full ? 'Normal width' : 'Full width') + '</button><button class="opt" data-x="dupl">⧉ Duplicate page</button>' + (kindOf(id) === 'page' ? '<button class="opt" data-x="font">𝐀 Font</button><button class="opt" data-x="small">ᴀ ' + (page(id)?.small ? 'Normal text' : 'Small text') + '</button>' + (S.libOk ? '<button class="opt" data-x="savetpl">▤ Save as template</button>' : '') : '')}`); const more = e.currentTarget; pop.onclick = async ev => {const b = ev.target.closest('[data-x]'); if (!b) return; const x = b.dataset.x; if (x === 'font') {fontPick(more, id); return} if (x === 'savetpl') {closePop(); pop.onclick = null; saveAsTemplate(id); return} if (x === 'small') {closePop(); pop.onclick = null; savePage(id, {small: !page(id)?.small}); return} if (x === 'cmts' || x === 'mdedit' || x === 'wide' || x === 'dupl') {closePop(); pop.onclick = null; if (x === 'cmts') openComments(); if (x === 'mdedit') startEdit(id); if (x === 'wide') savePage(id, {full: !page(id)?.full}); if (x === 'dupl') dupPage(id); return} const txt = x === 'id' ? id : x === 'md' ? '# ' + titleOf(id) + '\n\n' + (page(id)?.content || '') : location.href; try {await navigator.clipboard.writeText(txt); toast('Copied')} catch {toast('Copy was blocked by the browser')} closePop(); pop.onclick = null}};
 const openAi = () => {$('#ai').style.display = 'flex'; $('#fab').style.display = 'none'; $('#aiQ').focus()};
