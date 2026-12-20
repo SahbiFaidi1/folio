@@ -61,3 +61,22 @@ test('stopping the server ends live connections and closes the database, without
     assert.throws(() => app.store.list('pages'), 'the database is closed');
   } finally {rmSync(dir, {recursive: true, force: true})}
 });
+
+test('a notification that fails is tried again, and given up on after the last try', async () => {
+  const {makeHooks} = await import('../server/integrations/hooks.js');
+  const hook = {id: 'h1', type: 'json', url: 'https://hooks.example.test/x', events: ['comment'], secret: 's'};
+  let calls = 0, fails = 2; const sent = [];
+  const request = async (url, o) => {calls++; if (fails-- > 0) throw new Error('offline'); sent.push(JSON.parse(o.body)); return {status: 200}};
+  const errors = []; const log = console.error; console.error = (...a) => errors.push(a.join(' '));
+  try {
+    const h = makeHooks({list: () => [hook], nameOf: () => 'Ana', baseUrl: null, delayMs: 0, retryMs: [10, 10], request});
+    h.onChange('comments', 'c1', {page: 'p', text: 'Looks good'}, 'u');
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(calls, 3); assert.equal(sent.length, 1); assert.equal(sent[0].title, 'Looks good');
+    fails = 99; calls = 0;
+    h.onChange('comments', 'c2', {page: 'p', text: 'Again'}, 'u');
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(calls, 3, 'one try and two retries, then it stops'); assert.ok(errors.some(e => /gave up/.test(e)));
+    h.close();
+  } finally {console.error = log}
+});

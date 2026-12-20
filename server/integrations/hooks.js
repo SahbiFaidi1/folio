@@ -23,8 +23,17 @@ export function slackText(ev) {
 }
 export const sign = (secret, body) => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 
-export function makeHooks({list, nameOf, baseUrl, delayMs = 20000, request = safeRequest}) {
-  const timers = new Map();
+// A delivery that fails (the service is down, a network hiccup) is tried again after 30 seconds and after 5 minutes.
+export function makeHooks({list, nameOf, baseUrl, delayMs = 20000, retryMs = [30000, 300000], request = safeRequest}) {
+  const timers = new Map(), retries = new Set();
+  function attempt(hook, ev, n = 0) {
+    deliver(hook, ev).then(err => {
+      if (!err) return;
+      if (n >= retryMs.length) return console.error('[hook]', hook.id, 'gave up:', err);
+      console.error('[hook]', hook.id, err, '(will try again)');
+      const t = setTimeout(() => {retries.delete(t); if (list().some(h => h.id === hook.id)) attempt(hook, ev, n + 1)}, retryMs[n]); t.unref?.(); retries.add(t);
+    });
+  }
   async function deliver(hook, ev) {
     const link = baseUrl && ev.type !== 'comment' ? `${baseUrl}/#${ev.id}` : null;
     const body = hook.type === 'slack' ? JSON.stringify({text: slackText(ev) + (link ? ` <${link}|Open>` : '')}) : JSON.stringify({...ev, ...(link ? {url: link} : {})});
@@ -40,10 +49,10 @@ export function makeHooks({list, nameOf, baseUrl, delayMs = 20000, request = saf
       for (const hook of list()) {
         if (!hook.events.includes(ev.type)) continue;
         const key = hook.id + '/' + col + '/' + id; clearTimeout(timers.get(key));
-        const t = setTimeout(() => {timers.delete(key); deliver(hook, ev).then(err => err && console.error('[hook]', hook.id, err))}, ev.type === 'comment' ? 0 : delayMs);
+        const t = setTimeout(() => {timers.delete(key); attempt(hook, ev)}, ev.type === 'comment' ? 0 : delayMs);
         t.unref?.(); timers.set(key, t);
       }
     },
-    close() {for (const t of timers.values()) clearTimeout(t); timers.clear()},
+    close() {for (const t of timers.values()) clearTimeout(t); timers.clear(); for (const t of retries) clearTimeout(t); retries.clear()},
   };
 }
