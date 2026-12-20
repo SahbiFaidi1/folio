@@ -28,7 +28,7 @@
     <div id="users"></div>
     <div id="owner" hidden>
       <h2>Invite someone</h2>
-      <p class="mut">Create a code and send it to them. Each code works once.</p>
+      <p class="mut">Create a code and send it to them. Each code works once, for 14 days.</p>
       <div class="bar"><select id="role" aria-label="Role"><option value="member">Member: can edit</option><option value="viewer">Viewer: can read and comment</option></select><button id="invite" class="pri">Create invite code</button></div>
       <div id="invites"></div>
     </div>
@@ -60,8 +60,15 @@
   </div>
   <p class="mut" id="impOut" role="status"></p>
 
+  <div id="pwBox">
+    <h2>Password</h2>
+    <p class="mut">Changing it signs you out on every other device.</p>
+    <div class="bar"><input id="pwCur" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password"><input id="pwNew" type="password" autocomplete="new-password" minlength="10" maxlength="200" placeholder="New password (10 or more characters)" aria-label="New password"><button id="pwSave">Change password</button></div>
+    <p class="mut" id="pwOut" role="status"></p>
+  </div>
+
   <h2 id="outH">Session</h2>
-  <button id="out">Sign out</button>
+  <div class="bar" id="outBar"><button id="out">Sign out</button><button id="outAll">Sign out everywhere</button></div>
   <div class="err" id="err" role="alert"></div>
 </main>
 <script src="settings.js"></script>

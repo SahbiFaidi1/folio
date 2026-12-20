@@ -40,7 +40,8 @@ export function createApp(opts = {}) {
   if (mode === 'desktop' && !localToken) throw new Error('desktop mode needs a localToken');
 
   const streams = new Set();   // open live-update connections: {res, user}
-  const limits = makeLimits();  // sign-in attempts, AI requests, uploads, exports... per address or person
+  const limits = makeLimits();
+  auth.sweep(); const sweeper = setInterval(() => auth.sweep(), 36e5); sweeper.unref?.();  // sign-in attempts, AI requests, uploads, exports... per address or person
 
   const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => {const i = c.indexOf('='); return i < 0 ? ['', ''] : [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1).trim())]}));
   // Behind our own HTTPS front, the address it saw is the last one it added; earlier entries can be made up by the caller.
@@ -133,11 +134,22 @@ export function createApp(opts = {}) {
       if (!u) {limits.hit(acct, 10, 9e5); throw new HttpError(401, 'Wrong email or password.')}
       return send(res, 200, {user: u}, {'Set-Cookie': sessionCookie(req, auth.newSession(u.id), 2592000)});
     }
-    if (p === '/api/logout' && m === 'POST') {auth.endSession(cookies(req).folio_session); return send(res, 200, {ok: true}, {'Set-Cookie': sessionCookie(req, '', 0)})}
+    if (p === '/api/logout' && m === 'POST') {
+      const b = await readJson(req);
+      if (b.everywhere && user && mode === 'web') auth.endAllSessions(user.id); else auth.endSession(cookies(req).folio_session);
+      return send(res, 200, {ok: true}, {'Set-Cookie': sessionCookie(req, '', 0)});
+    }
 
     if (!user) throw new HttpError(401, 'Sign in first.');
 
     if (p === '/api/users' && m === 'GET') return send(res, 200, {users: auth.all().map(u => user.role === 'owner' ? u : {id: u.id, name: u.name, role: u.role})});
+    if (p === '/api/password' && m === 'POST') {
+      if (mode !== 'web') throw new HttpError(404, 'Not found.');
+      if (limited('signin', 'pw:' + user.id, 10, 9e5)) throw new HttpError(429, 'Too many attempts. Wait 15 minutes.');
+      const b = await readJson(req);
+      try {await auth.changePassword(user.id, b.current, b.next)} catch (e) {throw e.status ? e : new HttpError(400, e.message)}
+      return send(res, 200, {ok: true}, {'Set-Cookie': sessionCookie(req, auth.newSession(user.id), 2592000)});
+    }
     if (p === '/api/profile' && m === 'POST') {const b = await readJson(req); if (!String(b.name || '').trim()) throw new HttpError(400, 'Enter a name.'); auth.rename(user.id, b.name); return send(res, 200, {ok: true})}
 
     if (p === '/api/docs' && m === 'GET') {
@@ -273,6 +285,6 @@ export function createApp(opts = {}) {
       send(res, e.status || 500, {error: e.status ? e.message : 'Something went wrong.'});
     }
   });
-  server.on('close', () => {limits.close(); integrations.close(); for (const s of streams) s.res.end(); store.close()});
+  server.on('close', () => {clearInterval(sweeper); limits.close(); integrations.close(); for (const s of streams) s.res.end(); store.close()});
   return {server, store, auth, ai, files, integrations};
 }

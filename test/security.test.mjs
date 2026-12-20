@@ -105,3 +105,31 @@ test('rate-limit counts are swept away once their window has passed', async () =
   assert.equal(l.size(), 500); assert.equal(l.hit('a', 1, 1000), false); assert.equal(l.hit('a', 1, 1000), true); assert.ok(l.full('a', 1));
   await new Promise(r => setTimeout(r, 80)); assert.equal(l.size(), 1); l.close();
 });
+
+test('changing your password signs you out everywhere else; you can also sign out everywhere', async () => {
+  const other = client();
+  assert.equal((await other('POST', '/api/login', {email: 'a@example.test', password: PW.ana}, {'X-Forwarded-For': '192.0.2.10'})).status, 200);
+  assert.equal((await ana('POST', '/api/password', {current: 'not it', next: 'new-ana-pass-123'})).status, 403);
+  assert.equal((await ana('POST', '/api/password', {current: PW.ana, next: 'short'})).status, 400);
+  assert.equal((await ana('POST', '/api/password', {current: PW.ana, next: 'new-ana-pass-123'})).status, 200);
+  assert.equal((await ana('GET', '/api/me')).json.user.name, 'Ana', 'this device stays signed in');
+  assert.equal((await other('GET', '/api/me')).json.user, null, 'the other device is signed out');
+  assert.equal((await other('POST', '/api/login', {email: 'a@example.test', password: PW.ana}, {'X-Forwarded-For': '192.0.2.11'})).status, 401);
+  PW.ana = 'new-ana-pass-123';
+  assert.equal((await other('POST', '/api/login', {email: 'a@example.test', password: PW.ana}, {'X-Forwarded-For': '192.0.2.12'})).status, 200);
+  assert.equal((await ana('POST', '/api/logout', {everywhere: true})).status, 200);
+  assert.equal((await other('GET', '/api/me')).json.user, null);
+  assert.equal((await ana('POST', '/api/login', {email: 'a@example.test', password: PW.ana}, {'X-Forwarded-For': '192.0.2.13'})).status, 200);
+});
+
+test('expired sessions and invite codes nobody used in time are removed and refused', async () => {
+  const {json} = await owner('POST', '/api/admin/invites', {role: 'member'});
+  app.store.db.prepare('UPDATE invites SET created = ? WHERE code = ?').run(Date.now() - 15 * 864e5, json.code);
+  assert.ok(!(await owner('GET', '/api/admin/invites')).json.invites.some(i => i.code === json.code));
+  const r = await fetch(base + '/api/signup', {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.30'}, body: JSON.stringify({email: 'late@example.test', name: 'Late', password: 'late-pass-12345', invite: json.code})});
+  assert.equal(r.status, 400);
+  app.store.db.prepare("INSERT INTO sessions (token, user, expires) VALUES ('old', 'u_x', 1)").run();
+  assert.ok(app.auth.sweep() >= 2);
+  assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE token = 'old'").get().n, 0);
+  assert.ok((await owner('GET', '/api/admin/invites')).json.invites.every(i => i.expires > Date.now()));
+});

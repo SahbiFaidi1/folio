@@ -8,6 +8,7 @@ const scryptAsync = promisify(scrypt);
 export const PASSWORD_MIN = 10, PASSWORD_MAX = 200;
 
 const DAY = 864e5;
+export const INVITE_DAYS = 14;   // an unused invite code stops working after this
 const sha = s => createHash('sha256').update(s).digest('hex');
 const newId = () => 'u_' + randomBytes(12).toString('base64url');
 
@@ -59,7 +60,7 @@ export function makeAuth(store, {openSignup = false} = {}) {
       // Checked after the hashing wait, so two sign-ups at once cannot both become the owner or use one invite.
       if (q('SELECT 1 FROM users WHERE email = ?').get(email)) throw new Error('That email already has an account.');
       if (count() === 0) return createUser({email, name, pass, role: 'owner'});
-      const inv = invite && q('SELECT * FROM invites WHERE code = ? AND used_by IS NULL').get(String(invite).trim());
+      const inv = invite && q('SELECT * FROM invites WHERE code = ? AND used_by IS NULL AND created > ?').get(String(invite).trim(), Date.now() - INVITE_DAYS * DAY);
       if (!inv && !openSignup) throw new Error('This workspace needs a valid invite code.');
       const u = createUser({email, name, pass, role: inv ? inv.role : 'member'});
       if (inv) q('UPDATE invites SET used_by = ? WHERE code = ?').run(u.id, inv.code);
@@ -90,13 +91,26 @@ export function makeAuth(store, {openSignup = false} = {}) {
       return pub(q('SELECT * FROM users WHERE id = ?').get(s.user));
     },
     endSession: token => token && q('DELETE FROM sessions WHERE token = ?').run(sha(token)),
+    endAllSessions: userId => q('DELETE FROM sessions WHERE user = ?').run(userId),
+    // A new password signs the account out everywhere; the caller then starts one new session for this device.
+    async changePassword(userId, current, next) {
+      const u = q('SELECT * FROM users WHERE id = ?').get(userId);
+      if (!u || !(await checkPassword(String(current || ''), u.pass))) throw Object.assign(new Error('Your current password is not right.'), {status: 403});
+      const pass = await hashPasswordAsync(checkNewPassword(next));
+      q('UPDATE users SET pass = ? WHERE id = ?').run(pass, userId); q('DELETE FROM sessions WHERE user = ?').run(userId);
+    },
+    // Expired sessions and invite codes nobody used in time are deleted, so they cannot pile up or be tried later.
+    sweep() {
+      const now = Date.now();
+      return q('DELETE FROM sessions WHERE expires < ?').run(now).changes + q('DELETE FROM invites WHERE used_by IS NULL AND created < ?').run(now - INVITE_DAYS * DAY).changes;
+    },
 
     newInvite(role) {
       const code = randomBytes(9).toString('base64url');
       q('INSERT INTO invites (code, role, created) VALUES (?, ?, ?)').run(code, role === 'viewer' ? 'viewer' : 'member', Date.now());
       return code;
     },
-    invites: () => q('SELECT code, role FROM invites WHERE used_by IS NULL ORDER BY created DESC').all(),
+    invites: () => q('SELECT code, role, created FROM invites WHERE used_by IS NULL AND created > ? ORDER BY created DESC').all(Date.now() - INVITE_DAYS * DAY).map(i => ({code: i.code, role: i.role, expires: i.created + INVITE_DAYS * DAY})),
     dropInvite: code => q('DELETE FROM invites WHERE code = ? AND used_by IS NULL').run(code)
   };
 }

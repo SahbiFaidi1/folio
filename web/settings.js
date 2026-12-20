@@ -16,13 +16,13 @@ async function draw() {
   $('#ai').innerHTML = ai.provider ? `<b>On.</b> ${esc(ai.label)} (${esc(ai.model || '')}). ${ai.credential ? `The key is held by ${esc(ai.credential)}; this page never receives it.` : 'No key is stored.'}`
     : desk ? '<b>Off.</b> Add a Claude API key below, or install and sign in to Claude Code on this Mac. Other providers are set with environment variables.' : '<b>Off.</b> The person running the server turns it on by choosing a provider: Claude, any OpenAI-compatible service, a local model, or their own engine.';
   $('#keyBox').hidden = !window.folioDesktop;
-  $('#outH').hidden = $('#out').hidden = desk; $('#impBox').hidden = me.role === 'viewer'; $('#people').hidden = desk;
+  $('#outH').hidden = $('#outBar').hidden = $('#pwBox').hidden = desk; $('#impBox').hidden = me.role === 'viewer'; $('#people').hidden = desk;
   if (desk) return drawInteg(true);
   const {users} = await call('GET', '/api/users'); const own = me.role === 'owner';
   $('#users').innerHTML = users.map(u => `<div class="row"><span class="grow">${esc(u.name)}${u.email ? ` <span class="mut">${esc(u.email)}</span>` : ''}</span>${own && u.role !== 'owner' ? `<select data-role="${esc(u.id)}" aria-label="Role of ${esc(u.name)}"><option value="member"${u.role === 'member' ? ' selected' : ''}>Member</option><option value="viewer"${u.role === 'viewer' ? ' selected' : ''}>Viewer</option></select><button class="danger" data-rm="${esc(u.id)}" data-n="${esc(u.name)}">Remove</button>` : `<span class="mut">${esc(u.role)}</span>`}</div>`).join('');
   $('#owner').hidden = !own;
   drawInteg(own);
-  if (own) {const {invites} = await call('GET', '/api/admin/invites'); $('#invites').innerHTML = invites.map(i => `<div class="row"><code class="grow">${esc(i.code)}</code><span class="mut">${esc(i.role)}</span><button data-drop="${esc(i.code)}">Cancel</button></div>`).join('')}
+  if (own) {const {invites} = await call('GET', '/api/admin/invites'); $('#invites').innerHTML = invites.map(i => `<div class="row"><code class="grow">${esc(i.code)}</code><span class="mut">${esc(i.role)} · works until ${esc(new Date(i.expires).toLocaleDateString())}</span><button data-drop="${esc(i.code)}">Cancel</button></div>`).join('')}
 }
 $('#exp').onclick = async () => {
   try {
@@ -49,6 +49,11 @@ $('#imp').onclick = async () => {
 $('#saveName').onclick = () => call('POST', '/api/profile', {name: $('#name').value}).then(draw, fail);
 $('#invite').onclick = () => call('POST', '/api/admin/invites', {role: $('#role').value}).then(draw, fail);
 $('#out').onclick = () => call('POST', '/api/logout', {}).then(() => {location.href = '/login.html'}, fail);
+$('#outAll').onclick = () => confirm('Sign out on every device, this one included?') && call('POST', '/api/logout', {everywhere: true}).then(() => {location.href = '/login.html'}, fail);
+$('#pwSave').onclick = async () => {
+  try {$('#err').textContent = ''; await call('POST', '/api/password', {current: $('#pwCur').value, next: $('#pwNew').value}); $('#pwCur').value = $('#pwNew').value = ''; $('#pwOut').textContent = 'Password changed. Other devices are signed out.'}
+  catch (e) {$('#pwOut').textContent = ''; fail(e)}
+};
 $('#saveKey').onclick = async () => {try {await window.folioDesktop.setKey($('#key').value.trim()); $('#key').value = ''; draw()} catch (e) {fail(e)}};
 $('#dropKey').onclick = async () => {try {await window.folioDesktop.setKey(''); draw()} catch (e) {fail(e)}};
 document.addEventListener('change', e => {const id = e.target.dataset?.role; if (id) call('POST', '/api/admin/role', {id, role: e.target.value}).then(draw, fail)});
