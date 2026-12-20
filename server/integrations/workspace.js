@@ -1,5 +1,6 @@
 // What integrations may see and change: the shared pages, databases and rows only.
-// Private sections live in other collections and are never read or written here.
+// Private sections live in other collections and are never read or written here. An imported page, database or row
+// that someone moved into their private section leaves a marker in the shared space; the imported copy is then left out too.
 import {existsSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
@@ -12,8 +13,10 @@ export function makeWorkspace(store, seedDir, publish) {
   const load = name => {const f = path.join(seedDir, 'data', name); try {return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []} catch {return []}};
   const seeded = () => seed || (seed = {dbs: new Map(load('dbs.json').map(d => [d.id, d])), pages: new Map(load('pages.json').map(p => [p.id, p]))});
   const stored = col => new Map(store.list(col).map(d => [d.id, d.data]).filter(([, d]) => !d.moved));
+  const moved = col => store.movedIds(col);
 
   function database(id) {
+    if (moved('dbs').has(id)) return null;
     const s = seeded().dbs.get(id), o = stored('dbs').get(id);
     if ((!s && !o) || o?.deleted) return null;
     const sources = (o && parse(o.sources, null)) || s?.sources || [];
@@ -24,8 +27,8 @@ export function makeWorkspace(store, seedDir, publish) {
     return [...ids].map(database).filter(Boolean);
   }
   function rows(dbId, src = 0) {
-    const out = new Map();
-    for (const r of seeded().dbs.get(dbId)?.sources?.[src]?.rows || []) out.set(r.id, {id: r.id, title: r.title || '', props: r.props || {}, deleted: false});
+    const out = new Map(); const gone = moved('rows');
+    for (const r of seeded().dbs.get(dbId)?.sources?.[src]?.rows || []) if (!gone.has(r.id)) out.set(r.id, {id: r.id, title: r.title || '', props: r.props || {}, deleted: false});
     for (const [id, o] of stored('rows')) {
       const base = out.get(id);
       if (!base && (o.db !== dbId || (o.src | 0) !== src)) continue;
@@ -43,7 +46,8 @@ export function makeWorkspace(store, seedDir, publish) {
     store.put('dbs', id, data, by); publish('dbs', id, data, {quiet: true}); return id;
   }
   function pages() {
-    const out = new Map([...seeded().pages].map(([id, p]) => [id, {id, title: p.title || '', icon: p.icon || null, parent: p.parent || null, content: p.content || ''}]));
+    const gone = moved('pages');
+    const out = new Map([...seeded().pages].filter(([id]) => !gone.has(id)).map(([id, p]) => [id, {id, title: p.title || '', icon: p.icon || null, parent: p.parent || null, content: p.content || ''}]));
     for (const [id, o] of stored('pages')) {if (o.deleted) {out.delete(id); continue} const b = out.get(id) || {}; out.set(id, {id, title: o.title ?? b.title ?? '', icon: o.icon ?? b.icon ?? null, parent: o.parent ?? b.parent ?? null, content: o.content ?? b.content ?? '', updatedAt: o.updatedAt || null})}
     return [...out.values()];
   }
