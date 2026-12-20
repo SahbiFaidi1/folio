@@ -11,7 +11,10 @@
 {
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const LS = {get(k, d){try{const v = localStorage.getItem('folio:' + k); return v ? JSON.parse(v) : d}catch{return d}}, set(k, v){try{localStorage.setItem('folio:' + k, JSON.stringify(v))}catch{}}};
+// Settings this browser keeps (favourites, open folders, calendars...) are kept per workspace.
+const WSID = (document.cookie.match(/(?:^|; )folio_ws=(w_[A-Za-z0-9_-]{16})(?:;|$)/) || [])[1] || '';
+const LSP = 'folio:' + (WSID ? WSID + ':' : '');
+const LS = {get(k, d){try{const v = localStorage.getItem(LSP + k); return v ? JSON.parse(v) : d}catch{return d}}, set(k, v){try{localStorage.setItem(LSP + k, JSON.stringify(v))}catch{}}};
 const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
 const idOf = u => {const m = String(u || '').replace(/-/g, '').match(/([0-9a-f]{32})(?![0-9a-f])/i); return m ? m[1].toLowerCase() : null};
 const attr = (a, n) => {const m = String(a).match(new RegExp('\\b' + n + '="([^"]*)"')); return m ? m[1] : ''};
@@ -1888,7 +1891,41 @@ $('#bLib').onclick = () => {location.hash = 'library/teamspaces'};
 $('#bChat').onclick = () => openAi(); $('#bCal').onclick = e => {e.stopPropagation(); calMenu(e.currentTarget)};
 $('#bCollapse').onclick = () => $('#app').classList.add('nosb');
 $('#bInbox').onclick = e => {e.stopPropagation(); const list = [...S.comments.values()].filter(c => !c.deleted && !c.moved && c.page && kindOf(c.page) && c.by !== S.me).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 12); openPop(e.currentTarget, `<div class="ph">Inbox</div>${list.length ? list.map(c => `<button class="opt" data-go="${c.page}"><span>${esc(iconOf(c.page))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titleOf(c.page))}: ${esc(String(c.text || '').slice(0, 60))}</span></button>`).join('') : '<div class="hint" style="padding:6px 10px">No new comments from others.</div>'}`); pop.onclick = ev => {const b = ev.target.closest('[data-go]'); if (b) {closePop(); go(b.dataset.go)}}};
-$('#bWs').onclick = e => {e.stopPropagation(); openPop(e.currentTarget, `<div class="ph">${esc($('#who').textContent || 'Workspace')}</div><button class="opt" data-w="lib">▦ Library</button><button class="opt" data-w="trash">🗑 Trash</button><button class="opt" data-w="settings">⚙ Settings</button>`); pop.onclick = ev => {const b = ev.target.closest('[data-w]'); if (!b) return; closePop(); if (b.dataset.w === 'settings') {location.href = '/settings.html'; return} location.hash = b.dataset.w === 'trash' ? 'trash' : 'library/teamspaces'}};
+// A small popup asking for one line of text. Resolves to the text, or null when closed.
+function askText(anchor, label, value, action) {
+  return new Promise(res => {
+    openPop(anchor, `<div class="ph">${esc(label)}</div><div style="padding:4px 8px;display:flex;gap:6px"><input type="text" aria-label="${esc(label)}" value="${esc(value || '')}" style="flex:1"><button class="btn pri">${esc(action)}</button></div>`);
+    const inp = pop.querySelector('input'); inp.focus(); pop.onclose = () => res(null);
+    const done = () => {const v = inp.value.trim(); if (!v) return; pop.onclose = null; closePop(); res(v)};
+    pop.querySelector('button').onclick = done; inp.onkeydown = e => {if (e.key === 'Enter') {e.preventDefault(); done()}};
+  });
+}
+// Workspace menu: the workspaces you belong to (each tab shows one), start a new one, join one, share this one.
+$('#bWs').onclick = async e => {
+  e.stopPropagation(); const anchor = e.currentTarget; const W = await window.claude?.use?.('workspaces');
+  const [cur, list] = W ? await Promise.all([W.current().catch(() => null), W.list().catch(() => [])]) : [null, []];
+  const role = r => r === 'owner' ? 'Owner' : r === 'viewer' ? 'Can view' : 'Can edit';
+  openPop(anchor, `<div class="ph">${esc(cur?.name || WSNAME())}</div>
+    ${list.length > 1 ? list.map(w => `<button class="opt" data-ws="${esc(w.id)}"${w.id === cur?.id ? ' aria-current="true"' : ''}><span class="cic"><span class="tsl">${esc((w.name || '?')[0].toUpperCase())}</span></span>${esc(w.name)} <small class="hint">${role(w.role)}</small>${w.id === cur?.id ? ' ✓' : ''}</button>`).join('') + '<hr>' : ''}
+    ${W ? `<button class="opt" data-w="new">＋ New workspace</button>${cur?.local ? '' : `${cur?.role === 'owner' ? '<button class="opt" data-w="share">⇪ Share this workspace</button>' : ''}<button class="opt" data-w="join">⤓ Join with an invite</button>`}<hr>` : ''}
+    <button class="opt" data-w="lib">▦ Library</button><button class="opt" data-w="trash">🗑 Trash</button><button class="opt" data-w="settings">⚙ Settings</button>`);
+  pop.onclick = async ev => {
+    const ws = ev.target.closest('[data-ws]'); if (ws) {closePop(); if (ws.dataset.ws !== cur?.id) {flushSave(); W.open(ws.dataset.ws)} return}
+    const b = ev.target.closest('[data-w]'); if (!b) return; closePop(); const w = b.dataset.w;
+    if (w === 'settings' || w === 'share') {location.href = '/settings.html' + (w === 'share' ? '#share' : ''); return}
+    if (w === 'new') {
+      const name = await askText(anchor, 'Name of the new workspace', '', 'Create'); if (!name) return;
+      try {flushSave(); await W.create(name); location.href = '/'} catch (x) {toast('Could not create it: ' + x.message)}
+      return;
+    }
+    if (w === 'join') {
+      const code = await askText(anchor, 'Invite code or link', '', 'Join'); if (!code) return;
+      try {const j = await W.join(String(code).trim().replace(/^.*[?&]invite=([^&#]+).*$/, '$1')); toast('Joined ' + (j.name || 'the workspace')); flushSave(); setTimeout(() => {location.href = '/'}, 600)} catch (x) {toast(x.message)}
+      return;
+    }
+    location.hash = w === 'trash' ? 'trash' : 'library/teamspaces';
+  };
+};
 $('#bHelp').onclick = () => toast('Help: see README.md and the docs folder that come with the app.');
 $('#bShare').onclick = e => {e.stopPropagation(); const id = S.cur, sp = spaceOf(id); const priv = sp === 'Private' || ['mine', 'owner'].includes(S.loc.get(id)); openPop(e.currentTarget, `<div class="ph">Share</div><div style="padding:4px 10px 8px;font-size:13px;max-width:280px">${priv ? 'Only you can see this page. Move it into a teamspace to share it.' : `Everyone in ${esc(WSNAME())} can see and edit this page.`}</div><button class="opt" data-s="copy">🔗 Copy link</button>`); pop.onclick = ev => {if (ev.target.closest('[data-s]')) {closePop(); $('#bLink').click()}}};
 $('#bLink').onclick = () => {const u = location.href.split('#')[0] + '#p-' + S.cur; navigator.clipboard?.writeText(u).then(() => toast('Copied link to this page'), () => toast(u))};

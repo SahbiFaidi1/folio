@@ -6,8 +6,11 @@
    Here they are backed by the Folio server. No key or password is ever held in this page. */
 {
 const H = {'Content-Type': 'application/json', 'X-Folio': '1'};
+// This tab stays on the workspace it opened, even if another tab opens a different one: every request names it.
+let WS = null;
 async function call(method, url, body) {
-  const r = await fetch(url, {method, headers: H, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body)});
+  if (url !== '/api/me') WS = WS || (await ME.catch(() => null))?.ws?.id || null;
+  const r = await fetch(url, {method, headers: {...H, ...(WS && url !== '/api/me' ? {'X-Folio-Workspace': WS} : {})}, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body)});
   if (r.status === 401) {location.href = '/login.html'; throw new Error('Signed out')}
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || 'Request failed'), {status: r.status, code: j.code, doc: j.doc});
@@ -32,8 +35,9 @@ function col(path) {
   return c;
 }
 let es, opened = false;
-function listen() {
-  if (es) return; es = new EventSource('/api/events');
+async function listen() {
+  if (es) return; es = true; WS = WS || (await ME.catch(() => null))?.ws?.id || null;
+  es = new EventSource('/api/events' + (WS ? '?ws=' + encodeURIComponent(WS) : ''));
   es.onopen = () => {if (opened) for (const [p, c] of COLS) loadCol(p, c); opened = true}; // after a dropped connection, catch up
   es.onmessage = m => {
     const ev = JSON.parse(m.data); const c = COLS.get(ev.col); if (!c) return;
@@ -142,8 +146,19 @@ const calendars = {
   events: (id, from, to) => call('GET', `/api/calendars/events?id=${encodeURIComponent(id)}&from=${Math.round(from)}&to=${Math.round(to)}`).then(j => j.events)
 };
 
+/* ---------- workspaces: the ones you belong to; each tab shows one ---------- */
+const workspaces = {
+  current: async () => {const j = await ME; return j.ws && {...j.ws, local: j.mode === 'desktop'}},
+  list: () => call('GET', '/api/workspaces').then(j => j.workspaces),
+  create: name => call('POST', '/api/workspaces', {name}).then(j => j.workspace),
+  join: code => call('POST', '/api/workspaces/join', {code}),
+  // Opens a workspace in this tab (the server remembers it as the last one opened).
+  open: id => call('POST', '/api/workspaces/open', {id}).then(() => {location.href = '/'})
+};
+
 window.claude = {
   async use(name) {
+    if (name === 'workspaces') return workspaces;
     if (name === 'db') return db;
     if (name === 'user') return user;
     if (name === 'sample') return (await ME).ai?.provider ? sample : null;
@@ -152,10 +167,16 @@ window.claude = {
   },
   // Sends a file to the server. A private file can be opened by the person who uploaded it and nobody else.
   async upload(file, isPrivate) {
-    const r = await fetch(`/api/files?name=${encodeURIComponent(file.name || 'file')}${isPrivate ? '&private=1' : ''}`, {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/octet-stream'}, body: file});
+    WS = WS || (await ME.catch(() => null))?.ws?.id || null;
+    const r = await fetch(`/api/files?name=${encodeURIComponent(file.name || 'file')}${isPrivate ? '&private=1' : ''}`, {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/octet-stream', ...(WS ? {'X-Folio-Workspace': WS} : {})}, body: file});
     const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'refused'); return j;
   }
 };
 // The workspace name in the corner shows the server's name. Settings (people, AI, sign out) is in its menu.
+// The page read the remembered workspace when it loaded. If the server opened another one (that person left it),
+// load again so the page's own settings match the workspace shown.
+const wsCookie = () => (document.cookie.match(/(?:^|; )folio_ws=([^;]+)/) || [])[1] || 'main';
+const WS_AT_LOAD = wsCookie();
+ME.then(j => {if (j.ws && j.ws.id !== WS_AT_LOAD && wsCookie() === j.ws.id) location.reload()}).catch(() => {});
 addEventListener('DOMContentLoaded', () => {ME.then(j => {const n = document.querySelector('#wsName'); if (n && j.name) {n.textContent = j.name; document.title = j.name; document.querySelector('.logo').textContent = j.name[0].toUpperCase()}}).catch(() => {}); });
 }

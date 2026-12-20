@@ -13,6 +13,13 @@
   <h1>Settings</h1>
   <p class="sub" id="whoami"></p>
 
+  <div id="wsBox">
+    <h2>This workspace</h2>
+    <div class="bar"><input id="wsN" aria-label="Workspace name" maxlength="60"><button id="wsSave">Rename</button></div>
+    <p class="mut" id="wsInfo"></p>
+    <div class="bar"><button id="wsLeave" hidden>Leave this workspace</button><button id="wsDel" class="danger" hidden>Delete this workspace</button></div>
+  </div>
+
   <h2>Your name</h2>
   <div class="bar"><input id="name" aria-label="Your name"><button id="saveName">Save</button></div>
 
@@ -27,9 +34,9 @@
     <h2>People</h2>
     <div id="users"></div>
     <div id="owner" hidden>
-      <h2>Invite someone</h2>
-      <p class="mut">Create a code and send it to them. Each code works once, for 14 days.</p>
-      <div class="bar"><select id="role" aria-label="Role"><option value="member">Member: can edit</option><option value="viewer">Viewer: can read and comment</option></select><button id="invite" class="pri">Create invite code</button></div>
+      <h2 id="share">Share this workspace</h2>
+      <p class="mut">Create an invite link and send it to one person. It works once, for 14 days. Someone new creates an account with it; someone who already has an account joins this workspace with it. Nobody sees anyone's private pages.</p>
+      <div class="bar"><select id="role" aria-label="Role"><option value="member">Member: can edit</option><option value="viewer">Viewer: can read and comment</option></select><button id="invite" class="pri">Create invite link</button></div>
       <div id="invites"></div>
     </div>
   </div>
