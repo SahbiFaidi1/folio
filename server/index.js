@@ -10,7 +10,7 @@ import {makeAuth} from './auth.js';
 import {makeLimits} from './limits.js';
 import {makeAI} from './ai/index.js';
 import {makeFiles} from './files.js';
-import {makeIntegrations} from './integrations/index.js';
+import {makeIntegrations, routeKey} from './integrations/index.js';
 import {makeMyCalendars} from './integrations/mycalendars.js';
 import {safeRequest} from './integrations/net.js';
 import {exportZip, importZip} from './exchange.js';
@@ -95,7 +95,26 @@ export function createApp(opts = {}) {
     if (!w) throw new HttpError(403, fallback ? 'You are not a member of any workspace yet. Open an invite link to join one.' : 'You are not a member of this workspace.');
     return {w, user: {...user, role}};
   }
-  const integrations = makeIntegrations({store, seedDir, publish, nameOf: id => auth.byId(id)?.name || null, env: opts.env, request: opts.request});
+  // Connections to other services, one set per workspace, each kept in that workspace's own database.
+  // integration_routes (in the first workspace's database) says which workspace a feed, GitHub address or API token
+  // belongs to; one made before workspaces existed has no entry and belongs to the first workspace.
+  store.db.exec('CREATE TABLE IF NOT EXISTS integration_routes (id TEXT PRIMARY KEY, ws TEXT NOT NULL)');
+  const routeQ = {add: store.db.prepare('INSERT OR IGNORE INTO integration_routes (id, ws) VALUES (?, ?)'), drop: store.db.prepare('DELETE FROM integration_routes WHERE id = ?'),
+    get: store.db.prepare('SELECT ws FROM integration_routes WHERE id = ?'), dropWs: store.db.prepare('DELETE FROM integration_routes WHERE ws = ?')};
+  const integLimits = makeLimits(), integ = new Map();
+  const appUrl = String(env.FOLIO_URL || '').replace(/\/+$/, '') || null;
+  function integrationsFor(wsId) {
+    if (integ.has(wsId)) return integ.get(wsId);
+    const w = spaces.get(wsId); if (!w) return null;
+    const i = makeIntegrations({store: w.store, seedDir: w.seedDir, publish: (col, id, data) => publish(col, id, data, wsId), nameOf: id => auth.byId(id)?.name || null, env: opts.env, request: opts.request,
+      limits: integLimits, routes: {add: id => routeQ.add.run(id, wsId), drop: id => routeQ.drop.run(id)},
+      // Links in notifications open the right workspace.
+      link: appUrl && (id => `${appUrl}/${wsId === MAIN ? '' : '?ws=' + wsId}#p-${id}`)});
+    integ.set(wsId, i); return i;
+  }
+  const integrations = integrationsFor(MAIN);
+  // Calendars brought in from outside are read on a timer, so start the workspaces that have connections.
+  for (const {ws} of store.db.prepare('SELECT DISTINCT ws FROM integration_routes').all()) if (ws !== MAIN) integrationsFor(ws);
   const myCalendars = makeMyCalendars({store, request: (t, o = {}) => (opts.request || safeRequest)(t, {allowPrivate: env.FOLIO_ALLOW_PRIVATE_URLS === '1', ...o})});
 
   // When someone's role changes or they are removed, their open connections must not keep the old rights.
@@ -209,7 +228,7 @@ export function createApp(opts = {}) {
       if (user.role !== 'owner') throw new HttpError(403, 'Only the workspace owner can do this.');
       if (url.searchParams.get('confirm') !== spaces.nameOf(W.id)) throw new HttpError(400, 'Type the workspace name to confirm.');
       for (const s of [...streams]) if (s.ws === W.id) {s.res.end(); streams.delete(s)}
-      spaces.remove(W.id); return send(res, 200, {ok: true}, {'Set-Cookie': wsCookie(req, MAIN)});
+      integ.get(W.id)?.close(); integ.delete(W.id); routeQ.dropWs.run(W.id); spaces.remove(W.id); return send(res, 200, {ok: true}, {'Set-Cookie': wsCookie(req, MAIN)});
     }
 
     if (p === '/api/docs' && m === 'GET') {
@@ -233,7 +252,7 @@ export function createApp(opts = {}) {
       // _rev counts saves of this document on the server, so browsers can tell which version is newer
       // (their clocks may disagree). Reading, merging and storing happen without a pause in between.
       const saved = {...doc, _rev: (cur && !cur.moved ? Number(cur._rev) || 0 : 0) + 1};
-      store.put(b.col, b.id, saved, user.id); pub(b.col, b.id, saved); if (W.id === MAIN) integrations.onChange(b.col, b.id, saved, user.id);
+      store.put(b.col, b.id, saved, user.id); pub(b.col, b.id, saved); integrationsFor(W.id)?.onChange(b.col, b.id, saved, user.id);
       return send(res, 200, {ok: true, rev: saved._rev, ...(merged ? {merged: true, clash, doc: saved} : {})});
     }
     if (p === '/api/events' && m === 'GET') {
@@ -297,8 +316,7 @@ export function createApp(opts = {}) {
     // Connections to other services: the owner's to manage.
     if (p.startsWith('/api/integrations')) {
       if (user.role !== 'owner') throw new HttpError(403, 'Only the workspace owner can do this.');
-      if (W.id !== MAIN) throw new HttpError(400, 'Connections to other services are set up in the first workspace for now.');
-      const out = await integrations.admin(req, url, user, readJson); if (out) return send(res, 200, out);
+      const out = await integrationsFor(W.id).admin(req, url, user, readJson); if (out) return send(res, 200, out);
     }
 
     // Owner only from here: people and invitations.
@@ -334,7 +352,8 @@ export function createApp(opts = {}) {
       if (p === '/healthz') {try {store.setting('health'); return send(res, 200, {ok: true})} catch {return send(res, 503, {ok: false})}}
       // Addresses other services call (calendar feeds, GitHub, the token API) carry their own secret.
       if (p.startsWith('/cal/') || p.startsWith('/hooks/') || p.startsWith('/api/v1/')) {
-        if (await integrations.outside(req, res, url, ipOf(req), readRaw)) return;
+        const key = routeKey(req, url); const owner = integrationsFor((key && routeQ.get.get(key)?.ws) || MAIN);
+        if (owner && await owner.outside(req, res, url, ipOf(req), readRaw)) return;
         throw new HttpError(404, 'Not found.');
       }
       const user = userOf(req);
@@ -389,6 +408,6 @@ export function createApp(opts = {}) {
       for (const s of streams) s.res.end(); streams.clear(); server.closeIdleConnections();
     });
   }
-  server.on('close', () => {clearInterval(sweeper); limits.close(); integrations.close(); for (const s of streams) s.res.end(); spaces.close(); store.close()});
+  server.on('close', () => {clearInterval(sweeper); limits.close(); for (const i of integ.values()) i.close(); integLimits.close(); for (const s of streams) s.res.end(); spaces.close(); store.close()});
   return {server, store, auth, ai, files, integrations, spaces, shutdown};
 }

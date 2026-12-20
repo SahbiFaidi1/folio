@@ -9,14 +9,18 @@ const H = {'Content-Type': 'application/json', 'X-Folio': '1'};
 // This tab stays on the workspace it opened, even if another tab opens a different one: every request names it.
 let WS = null;
 async function call(method, url, body) {
-  if (url !== '/api/me') WS = WS || (await ME.catch(() => null))?.ws?.id || null;
-  const r = await fetch(url, {method, headers: {...H, ...(WS && url !== '/api/me' ? {'X-Folio-Workspace': WS} : {})}, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body)});
+  const me = url.startsWith('/api/me');
+  if (!me) WS = WS || (await ME.catch(() => null))?.ws?.id || null;
+  const r = await fetch(url, {method, headers: {...H, ...(WS && !me ? {'X-Folio-Workspace': WS} : {})}, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body)});
   if (r.status === 401) {location.href = '/login.html'; throw new Error('Signed out')}
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || 'Request failed'), {status: r.status, code: j.code, doc: j.doc});
   return j;
 }
-const ME = call('GET', '/api/me');
+// A link that names a workspace (?ws=..., as in notifications) opens that one if this person belongs to it.
+const LINK_WS = (new URLSearchParams(location.search).get('ws') || '').match(/^(main|w_[A-Za-z0-9_-]{16})$/)?.[0];
+const ME = call('GET', '/api/me' + (LINK_WS ? '?ws=' + LINK_WS : ''));
+if (LINK_WS) ME.finally(() => history.replaceState(null, '', location.pathname + location.hash)).catch(() => {});
 
 /* ---------- db ---------- */
 const COLS = new Map(); // path -> {docs: Map, cbs: Set, ready: Promise, loading, queue}

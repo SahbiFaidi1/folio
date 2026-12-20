@@ -8,6 +8,7 @@ import path from 'node:path';
 import {createApp} from '../server/index.js';
 import {backup} from '../scripts/backup.mjs';
 import {merge} from './cookies.mjs';
+import {createHmac} from 'node:crypto';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'folio-ws-'));
 const data = path.join(dir, 'data');
@@ -24,7 +25,7 @@ function client() {
   c.in = ws => (m, u, b) => c(m, u, b, {'X-Folio-Workspace': ws}); return c;
 }
 const olive = client(), ana = client(), ben = client(), cara = client();
-let side, sideB;
+let side, sideB, sideFeed;
 
 test('setup: Olive owns the first workspace; Ana is a member of it', async () => {
   await olive('POST', '/api/signup', {email: 'o@example.test', name: 'Olive', password: 'olive-pass-12345'});
@@ -136,6 +137,38 @@ test('someone removed from the first workspace keeps their other workspaces', as
   assert.equal((await cara('GET', '/api/me')).json.ws.id, side.id);
 });
 
+test('every workspace has its own connections: feeds, GitHub and API tokens reach only their workspace', async () => {
+  const a = ana.in(side.id), o = olive.in('main');
+  const gh = (await a('POST', '/api/integrations', {kind: 'github', name: 'Side GitHub'})).json;
+  const body = JSON.stringify({action: 'opened', repository: {full_name: 'acme/side'}, issue: {number: 3, title: 'Side bug', state: 'open', html_url: 'https://github.com/acme/side/issues/3', user: {login: 'sam'}, labels: [], updated_at: '2026-12-19T10:00:00Z'}});
+  const sig = 'sha256=' + createHmac('sha256', gh.secret).update(body).digest('hex');
+  assert.equal((await fetch(base + gh.path, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-GitHub-Event': 'issues', 'X-Hub-Signature-256': sig}, body})).status, 200);
+  const sideRows = (await a('GET', '/api/docs?col=rows')).json.docs.map(d => d.data.title);
+  assert.ok(sideRows.includes('Side bug'));
+  assert.ok(!(await o('GET', '/api/docs?col=rows')).json.docs.some(d => d.data.title === 'Side bug'));
+
+  const listed = (await a('GET', '/api/integrations')).json; const db = listed.databases.find(d => d.dated);
+  assert.ok(db, 'the GitHub database has a date'); assert.equal(listed.connections.length, 1);
+  const feed = (await a('POST', '/api/integrations', {kind: 'feed', db: db.id})).json;
+  const ics = await (await fetch(base + feed.path)).text(); assert.match(ics, /Side bug/);
+
+  const tok = (await a('POST', '/api/integrations', {kind: 'token', role: 'viewer'})).json.token;
+  const v1 = async (t, u) => (await fetch(base + u, {headers: {Authorization: 'Bearer ' + t}})).json();
+  const seen = (await v1(tok, '/api/v1/pages')).pages.map(x => x.title);
+  assert.ok(seen.includes('Only in the side project') && seen.includes('Side GitHub') && !seen.includes('First workspace page'));
+  // The first workspace's own token sees only the first workspace.
+  const mainTok = (await o('POST', '/api/integrations', {kind: 'token', role: 'viewer'})).json.token;
+  assert.deepEqual((await v1(mainTok, '/api/v1/pages')).pages.map(x => x.title), ['First workspace page']);
+  // Each workspace's settings list only its own connections; someone who is not the owner there sees none.
+  assert.equal((await o('GET', '/api/integrations')).json.connections.length, 1);
+  assert.equal((await olive.in(side.id)('GET', '/api/integrations')).status, 403);
+  // Deleting a connection stops it.
+  const id = (await a('GET', '/api/integrations')).json.connections.find(c => c.kind === 'token').id;
+  await a('DELETE', '/api/integrations?id=' + id);
+  assert.equal((await fetch(base + '/api/v1/pages', {headers: {Authorization: 'Bearer ' + tok}})).status, 401);
+  sideFeed = feed.path;
+});
+
 test('backups include every workspace', () => {
   const r = backup({dataDir: data, outDir: path.join(dir, 'backups')});
   assert.ok(existsSync(path.join(r.path, 'workspaces', side.id, 'folio.db')));
@@ -150,6 +183,7 @@ test('deleting a workspace needs its name, takes it away from everyone and sets 
   assert.equal((await cara.in(side.id)('GET', '/api/docs?col=pages')).status, 403);
   assert.ok(!existsSync(path.join(data, 'workspaces', side.id)));
   assert.ok(readdirSync(path.join(data, 'deleted-workspaces')).some(n => n.startsWith(side.id)));
+  assert.equal((await fetch(base + sideFeed)).status, 404);   // its calendar feed stops with it
   assert.equal((await olive('DELETE', '/api/workspace?confirm=Folio')).status, 400);   // the first one cannot be deleted
 });
 
@@ -175,4 +209,28 @@ test('the Mac app (desktop mode) keeps several local workspaces apart too', asyn
     assert.deepEqual((await call('GET', '/api/docs?col=pages', undefined, w.id)).json.docs.map(x => x.id), ['b']);
     assert.equal((await call('POST', '/api/workspaces/join', {code: 'x'})).status, 404);   // sharing needs the online server
   } finally {desk.server.closeAllConnections(); desk.server.close()}
+});
+
+test('notifications: a workspace\'s Slack or webhook hears only its own changes, and links open that workspace', async () => {
+  const got = []; const http = await import('node:http');
+  const out = http.createServer((q, s) => {let b = ''; q.on('data', c => b += c); q.on('end', () => {got.push({path: q.url, body: JSON.parse(b)}); s.end('ok')})});
+  await new Promise(r => out.listen(0, '127.0.0.1', r)); const hookUrl = 'http://127.0.0.1:' + out.address().port;
+  const d = path.join(dir, 'notify');
+  const app2 = createApp({mode: 'web', dataDir: d, seedDir: path.join(dir, 'none'), env: {FOLIO_AI: 'off', FOLIO_ALLOW_PRIVATE_URLS: '1', FOLIO_HOOK_DELAY_MS: '1', FOLIO_URL: 'https://notes.example.test'}});
+  await new Promise(r => app2.server.listen(0, '127.0.0.1', r)); const at = 'http://127.0.0.1:' + app2.server.address().port;
+  let cookie = ''; const call = async (m, u, b, ws) => {const r = await fetch(at + u, {method: m, headers: {'X-Folio': '1', 'Content-Type': 'application/json', ...(cookie ? {Cookie: cookie} : {}), ...(ws ? {'X-Folio-Workspace': ws} : {})}, body: b && JSON.stringify(b)}); cookie = merge(cookie, r); return r.json()};
+  try {
+    await call('POST', '/api/signup', {email: 'n@example.test', name: 'Nia', password: 'nia-pass-1234567'});
+    const w = (await call('POST', '/api/workspaces', {name: 'Second'})).workspace;
+    await call('POST', '/api/integrations', {kind: 'hook', type: 'json', url: hookUrl + '/first'}, 'main');
+    await call('POST', '/api/integrations', {kind: 'hook', type: 'slack', url: hookUrl + '/second'}, w.id);
+    await call('PUT', '/api/docs', {col: 'pages', id: 'p1', data: {title: 'In the first'}}, 'main');
+    await call('PUT', '/api/docs', {col: 'pages', id: 'p2', data: {title: 'In the second'}}, w.id);
+    for (let i = 0; i < 50 && got.length < 2; i++) await new Promise(r => setTimeout(r, 20));
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal(got.length, 2);
+    const first = got.find(g => g.path === '/first'), second = got.find(g => g.path === '/second');
+    assert.equal(first.body.title, 'In the first'); assert.equal(first.body.url, 'https://notes.example.test/#p-p1');
+    assert.match(second.body.text, /In the second/); assert.ok(second.body.text.includes(`https://notes.example.test/?ws=${w.id}#p-p2`));
+  } finally {app2.server.closeAllConnections(); app2.server.close(); out.close()}
 });

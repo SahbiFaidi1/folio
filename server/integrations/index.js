@@ -4,7 +4,9 @@
 //   hook    notify out     Slack or signed JSON on changes
 //   github  GitHub in      POST /hooks/github/<id>
 //   token   API            Authorization: Bearer <token> on /api/v1/...
-// Everything here works on the shared part of the workspace only. Secrets are shown once, when created.
+// Everything here works on the shared part of one workspace only. Secrets are shown once, when created.
+// The server makes one of these per workspace; `routes` records which workspace a feed, GitHub address or token
+// belongs to, so a call from outside (which carries only its secret) reaches the right one.
 import {randomBytes, createHash} from 'node:crypto';
 import {makeWorkspace, newDocId} from './workspace.js';
 import {safeRequest} from './net.js';
@@ -18,7 +20,15 @@ const secret = (n = 24) => randomBytes(n).toString('base64url');
 const err = (status, message) => Object.assign(new Error(message), {status});
 const KINDS = ['feed', 'ics', 'hook', 'github', 'token'];
 
-export function makeIntegrations({store, seedDir, publish, nameOf, env = process.env, request: rawRequest = safeRequest}) {
+// The record a call from outside names, read from its address or token (null: not such a call).
+export function routeKey(req, url) {
+  const p = url.pathname; let k = p.match(/^\/cal\/([A-Za-z0-9_-]{20,60})\.ics$/); if (k) return sha(k[1]).slice(0, 24);
+  k = p.match(/^\/hooks\/github\/([A-Za-z0-9_-]{8,40})$/); if (k) return k[1];
+  const bearer = p.startsWith('/api/v1/') && String(req.headers.authorization || '').match(/^Bearer (folio_[A-Za-z0-9_-]{20,80})$/)?.[1];
+  return bearer ? sha(bearer).slice(0, 24) : null;
+}
+
+export function makeIntegrations({store, seedDir, publish, nameOf, env = process.env, request: rawRequest = safeRequest, link, limits: sharedLimits, routes}) {
   const request = (target, o = {}) => rawRequest(target, {allowPrivate: env.FOLIO_ALLOW_PRIVATE_URLS === '1', ...o});
   store.db.exec('CREATE TABLE IF NOT EXISTS integrations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, config TEXT NOT NULL, created INTEGER NOT NULL, by TEXT)');
   const q = sql => store.db.prepare(sql);
@@ -27,10 +37,12 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
   const tz = env.FOLIO_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const all = kind => q('SELECT * FROM integrations WHERE kind = ? ORDER BY created').all(kind).map(r => ({id: r.id, kind: r.kind, created: r.created, ...JSON.parse(r.config)}));
   const one = (id, kind) => {const r = q('SELECT * FROM integrations WHERE id = ? AND kind = ?').get(id, kind); return r ? {id: r.id, kind: r.kind, created: r.created, ...JSON.parse(r.config)} : null};
-  const save = (id, kind, config, by) => q('INSERT INTO integrations (id, kind, config, created, by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET config = excluded.config').run(id, kind, JSON.stringify(config), Date.now(), by || null);
+  const save = (id, kind, config, by) => {q('INSERT INTO integrations (id, kind, config, created, by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET config = excluded.config').run(id, kind, JSON.stringify(config), Date.now(), by || null); routes?.add(id)};
+  const drop = id => {q('DELETE FROM integrations WHERE id = ?').run(id); routes?.drop(id)};
   const patch = (c, extra) => {const {id, kind, created, ...config} = {...c, ...extra}; save(id, kind, config)};
-  const hooks = makeHooks({list: () => all('hook'), nameOf, baseUrl, delayMs: Number(env.FOLIO_HOOK_DELAY_MS) || 20000, request});
-  const limits = makeLimits(); const limited = (key, max, windowMs) => limits.hit(key, max, windowMs);
+  const hooks = makeHooks({list: () => all('hook'), nameOf, linkTo: link || (baseUrl ? id => `${baseUrl}/#p-${id}` : null), delayMs: Number(env.FOLIO_HOOK_DELAY_MS) || 20000, request});
+  // Limits are shared by every workspace's connections, so more workspaces do not mean more tries for a caller.
+  const limits = sharedLimits || makeLimits(); const limited = (key, max, windowMs) => limits.hit(key, max, windowMs);
   const needDb = id => {const d = ws.database(String(id || '')); if (!d) throw err(400, 'Choose a database.'); return d};
 
   async function syncCalendar(imp) {
@@ -60,7 +72,7 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
       const d = needDb(b.db); if (!dateProp(d.sources[0]?.schema)) throw err(400, 'That database has no date property.');
       let u; try {u = new URL(String(b.url || '').replace(/^webcal:/i, 'https:'))} catch {throw err(400, 'Enter the calendar\'s .ics address.')}
       const imp = {id, kind: 'ics', db: d.id, url: u.href, name}; save(id, 'ics', {db: d.id, url: u.href, name}, user.id);
-      try {return {id, ...(await syncCalendar(imp))}} catch (e) {q('DELETE FROM integrations WHERE id = ?').run(id); throw e}
+      try {return {id, ...(await syncCalendar(imp))}} catch (e) {drop(id); throw e}
     }
     if (kind === 'hook') {
       const type = b.type === 'slack' ? 'slack' : 'json'; let u; try {u = new URL(String(b.url || ''))} catch {throw err(400, 'Enter the address to notify.')}
@@ -87,7 +99,7 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
     const p = url.pathname, m = req.method;
     if (p === '/api/integrations' && m === 'GET') return {connections: KINDS.flatMap(k => all(k)).map(view), databases: ws.databases().map(d => ({id: d.id, title: d.title || 'Untitled', dated: !!dateProp(d.sources[0]?.schema)})), baseUrl};
     if (p === '/api/integrations' && m === 'POST') return create(await readJson(req), user);
-    if (p === '/api/integrations' && m === 'DELETE') {q('DELETE FROM integrations WHERE id = ?').run(String(url.searchParams.get('id') || '')); return {ok: true}}
+    if (p === '/api/integrations' && m === 'DELETE') {const id = String(url.searchParams.get('id') || ''); if (q('SELECT 1 FROM integrations WHERE id = ?').get(id)) drop(id); return {ok: true}}
     if (p === '/api/integrations/sync' && m === 'POST') {const imp = one(String(url.searchParams.get('id') || ''), 'ics'); if (!imp) throw err(404, 'Not found.'); return syncCalendar(imp)}
     if (p === '/api/integrations/test' && m === 'POST') {
       const h = one(String(url.searchParams.get('id') || ''), 'hook'); if (!h) throw err(404, 'Not found.');
@@ -160,5 +172,5 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
     throw err(404, 'Not found.');
   }
 
-  return {admin, outside, onChange: hooks.onChange, syncCalendar, workspace: ws, close() {clearInterval(timer); limits.close(); hooks.close()}};
+  return {admin, outside, onChange: hooks.onChange, syncCalendar, workspace: ws, ids: () => q('SELECT id FROM integrations').all().map(r => r.id), close() {clearInterval(timer); if (!sharedLimits) limits.close(); hooks.close()}};
 }

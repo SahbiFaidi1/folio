@@ -94,8 +94,7 @@ function drawForm() {
   $('#ihint').textContent = HINT[k];
 }
 async function drawInteg(own) {
-  // Connections to other services belong to the first workspace for now.
-  $('#integ').hidden = !own || ws?.id !== 'main'; if ($('#integ').hidden) return;
+  $('#integ').hidden = !own; if (!own) return;
   integ = await call('GET', '/api/integrations');
   const when = t => t ? new Date(t).toLocaleString() : 'never';
   $('#conns').innerHTML = integ.connections.map(c => `<div class="row"><span class="grow"><b>${esc(c.kind === 'hook' ? (c.type === 'slack' ? 'Slack' : 'Webhook') : KIND[c.kind])}</b> ${esc(c.name || c.dbTitle || c.host || '')} <span class="mut">${esc(c.kind === 'ics' ? `${c.host} · ${c.error ? 'problem: ' + c.error : (c.count ?? 0) + ' events'} · checked ${when(c.last)}` : c.kind === 'hook' ? c.host + ' · ' + c.events.join(', ') : c.kind === 'token' ? (c.role === 'viewer' ? 'read only' : 'read and add') + ' · last used ' + when(c.lastUsed) : c.kind === 'github' ? 'into “' + c.dbTitle + '”' : '')}</span></span>${c.kind === 'ics' ? `<button data-isync="${esc(c.id)}">Sync now</button>` : ''}${c.kind === 'hook' ? `<button data-itest="${esc(c.id)}">Send a test</button>` : ''}<button class="danger" data-idrop="${esc(c.id)}">Disconnect</button></div>`).join('') || '<p class="mut">Nothing connected yet.</p>';
