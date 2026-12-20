@@ -10,6 +10,7 @@ How Folio protects a workspace, and what keeps it running. Each rule below is en
 | Member | read, edit | read, edit | nothing | nothing |
 | Viewer | read, comment | read, edit | nothing | nothing |
 
+- These roles are **per workspace**. Someone who is not a member of a workspace gets nothing from it: no pages, people, exports, files or live updates. A request names its workspace; the role used is the person's role there ([server/workspaces.js](../server/workspaces.js)).
 - The rules are one function, `access` in [server/store.js](../server/store.js). Live updates, exports, API tokens and calendar feeds all go through it or through [server/integrations/workspace.js](../server/integrations/workspace.js), which only ever reads the shared collections.
 - When someone moves an imported page, database or row into their Private section, a marker stays in the shared space and the imported copy is left out everywhere: in the workspace, in exports, in API answers and in calendar feeds.
 - Comments: the server sets the author from the signed-in account. Anyone who can comment can resolve a comment, and an editor moving a page moves its comments with it. Only the author or the owner can change a comment's text or delete it.
@@ -23,7 +24,7 @@ How Folio protects a workspace, and what keeps it running. Each rule below is en
 - Limits: 10 sign-in attempts per address per 10 minutes. 10 wrong passwords lock that account for 15 minutes, wherever the guesses come from.
 - Changing your password signs you out on every other device. **Sign out everywhere** in Settings ends all your sessions.
 - Removing a person or changing their role takes effect on their next request and closes their live connections.
-- Invite codes work once, for 14 days. Expired sessions and unused codes are deleted every hour.
+- Invite codes work once, for 14 days, and only for the workspace they were made in. Expired sessions and unused codes are deleted every hour.
 
 ## Requests from other sites
 
@@ -74,7 +75,7 @@ The counters are swept every minute, so many callers cannot grow the server's me
 
 ## Known limits
 
-- Two people typing in the same block at the same moment: the last save wins (the other gets a conflict notice).
+- Connections to other services work in the first workspace only.
 - No two-factor sign-in, and no password reset by email. A person who forgets their password is removed and invited again by the owner.
 - When the owner removes someone, their Private pages stay stored but nobody can open them.
 - One server process. It is built for a team, not for thousands of people at once.

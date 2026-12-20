@@ -103,7 +103,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Live updates: another person's new page and comment appear without reload | `/api/events`, `web/platform.js` | Pass |
 | Moving a page between shared and Private moves its sub-pages, databases, rows and comments | `write`, `moveInside`, `moveComments` | Pass |
 | An imported page made private is no longer sent to anyone else, nor exported for them | `seedVisible` in `server/index.js`, `gather` in `server/exchange.js` | Pass + Unit |
-| Two people editing one page: different lines merged, same line kept and the other version put in history; a save on an outdated version is refused | `saveContent`, `web/merge.js`, `/api/docs` PUT `expect` | Pass + Unit |
+| Two people editing one page: changes merged on the server, nothing refused or lost | `saveContent`, `web/merge.js`, `/api/docs` PUT | Unit + Pass |
 | Settings: rename yourself, people list, invite codes, sign out | `web/settings.js` | Pass (page loads, roles and removal over the API) |
 | Change password (signs out other devices), sign out everywhere, invite codes expire after 14 days | `server/auth.js`, `web/settings.js` | Unit |
 | Sign-in limits per address and per account; counters swept | `server/limits.js` | Unit |
@@ -111,7 +111,12 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Moved-out items left out of API tokens and calendar feeds | `server/integrations/workspace.js` | Unit |
 | All-or-nothing import, clean shutdown, notification retries | `store.tx`, `shutdown`, `hooks.js` | Unit |
 | Per-page sharing with selected people, guests, public links, page locks | | Missing |
-| Two people typing in the same block at once | last save wins | Missing (no merge) |
+| Two people typing in the same paragraph at once: different words both kept; the very same words keep both versions | `server/merge.js`, `web/merge.js` | Unit (six at once; 300 random pairs) |
+| Others' saves appear live in the open page, merged with unsaved typing, cursor kept | `liveMerge`, `showMerged` in `web/app.js` | Pass |
+| Row properties, page title and text, database name and views: each saved change merged field by field | `combine` in `server/merge.js`, `saveRow`, `savePage`, `saveDb` | Unit |
+| Several workspaces: start, switch, share by invite link, join, leave, delete; roles per workspace | `server/workspaces.js`, workspace menu in `web/app.js`, `web/settings.js` | Unit + Pass |
+| Content, people, files, exports and live updates never cross workspaces | `workspaceFor` in `server/index.js` | Unit |
+| Backups and restore cover every workspace | `scripts/backup.mjs`, `scripts/restore.mjs` | Unit |
 
 ## 6b. Integrations
 

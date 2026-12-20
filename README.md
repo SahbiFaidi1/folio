@@ -24,11 +24,12 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - Upload your own font files for the whole team
 - 12 ready-made databases with their views: tasks, projects, content calendar, contacts, roadmap and more
 
-**Team**
-- Accounts with invite codes and three roles: owner, member, viewer
-- Teamspaces visible to everyone, plus a Private section per person
+**Team** ([how working together works](docs/COLLABORATION.md))
+- Many people can edit the same page at the same time: edits are merged word by word, and nobody's typing is lost
+- Other people's changes appear live in the page you are editing, and your cursor stays where it is
+- Several workspaces on one server, each shared by invite link, with its own people and roles: owner, member, viewer
+- Teamspaces visible to everyone in a workspace, plus a Private section per person
 - Comments with replies and resolve
-- Live updates: other people's changes appear without a reload
 
 **Integrations** ([setup and safety notes](docs/INTEGRATIONS.md))
 - Calendar both ways: subscribe to a database from Google, Apple or Outlook calendars, and bring any calendar's events in as rows
@@ -57,7 +58,7 @@ npm install
 npm start
 ```
 
-Open http://127.0.0.1:4010. The first account you create owns the workspace. Everyone else joins with a single-use invite code created under Settings (click your name in the sidebar).
+Open http://127.0.0.1:4010. The first account you create owns the workspace. Everyone else joins with a single-use invite link created under Settings. Start more workspaces from the workspace menu at the top left.
 
 ## Ways to run it
 
@@ -139,9 +140,10 @@ docs/     spec, roadmap, function map, AI and data notes
 
 ## Status
 
-Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, two-factor sign-in, and merging of simultaneous edits to the same block (the last save wins).
+Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, two-factor sign-in, and integrations in workspaces other than the first.
 
 - [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
+- [docs/COLLABORATION.md](docs/COLLABORATION.md): editing at the same time, and several workspaces
 - [docs/SECURITY.md](docs/SECURITY.md): who can do what, sign-in, limits, and how the data is kept safe
 - [docs/ROADMAP.md](docs/ROADMAP.md): what comes next
 - [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md): how the behaviour was specified. Folio is a clean-room project: written from scratch from observed behaviour, with no code or assets from any other product.
