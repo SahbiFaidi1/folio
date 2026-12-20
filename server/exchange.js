@@ -311,7 +311,11 @@ function importMarkdown(entries, ctx) {
   // Databases first: their rows exist before the pages that belong to them are matched.
   const dbRows = new Map();   // db node -> Map(title -> [row ids])
   const anyRows = new Map();  // title -> [{id, db}] across every table
-  const laterDbs = [];
+  const laterDbs = [], laterRows = [];
+  const rowDb = new Map();    // row id -> db node
+  const relCols = [];         // {db, schema, key, from, cells: [[row props, [paths]]]}
+  // Notion writes a relation cell as "Title (path/to/Row%20Title%20<id>.md), Other (…)"; paths have no spaces.
+  const relItems = v => String(v || '').split(/(?<=\.md\)),\s*/).map(x => x.trim()).filter(Boolean).map(x => x.match(/^(.*?) ?\((\S+\.md)\)$/));
   for (const e of tables) {
     const n = node.get(e.name); const grid = parseCsv(e.data.toString('utf8')).slice(0, 50001);
     // A database's parent can be a row's page whose id is settled only in pass 1, so databases are written after it.
@@ -325,13 +329,18 @@ function importMarkdown(entries, ctx) {
     const keys = Object.keys(schema).slice(1); const parts = v => String(v || '').split(/,\s*/).map(x => x.trim()).filter(Boolean);
     const fileCols = keys.map((k, i) => {const vals = body.map(r => r[i + 1]).filter(v => v && v.trim()); return vals.length && vals.every(v => parts(v).every(x => byName.has(at(x)))) ? i : -1}).filter(i => i >= 0);
     for (const i of fileCols) schema[keys[i]] = {type: 'files'};
+    const relIdx = keys.map((k, i) => {if (fileCols.includes(i)) return -1; const vals = body.map(r => r[i + 1]).filter(v => v && v.trim()); return vals.length && vals.every(v => relItems(v).every(Boolean)) ? i : -1}).filter(i => i >= 0);
     const toProps = r => {const o = plain(r); for (const i of fileCols) o[keys[i]] = parts(r[i + 1]).map(x => {const p = at(x); const id = up(p, byName.get(p), priv); return id ? `[${p.split('/').pop().replace(/[\[\]]/g, '')}](files/${id})` : p.split('/').pop()}).join(', '); return o};
     const types = Object.entries(schema); const views = [{name: 'Table', type: 'table'}];
     const g = types.find(([, s]) => s.type === 'select' || s.type === 'status'); if (g) views.push({name: 'Board', type: 'board', groupBy: g[0]});
     if (types.some(([, s]) => s.type === 'date')) views.push({name: 'Calendar', type: 'calendar'});
     laterDbs.push(() => W.db(n.id, priv, {title: nice(e.name), parent: parent(), sources: [{name: 'Main', schema, views}]}));
     const titles = new Map();
-    body.forEach((r, i) => {const id = newId(); const t = plainTitle(r[0]); W.row(id, priv, {db: n.id, title: t, props: toProps(r), order: i}); if (!titles.has(t)) titles.set(t, []); titles.get(t).push(id); if (!anyRows.has(t)) anyRows.set(t, []); anyRows.get(t).push({id, db: n})});
+    for (const i of relIdx) schema[keys[i]] = {type: 'text'};   // a relation once its pages are found, otherwise the titles as text
+    const rels = relIdx.map(i => ({db: n, schema, key: keys[i], from: e.name, cells: []})); relCols.push(...rels);
+    body.forEach((r, i) => {const id = newId(); const t = plainTitle(r[0]); const props = toProps(r); rowDb.set(id, n);
+      relIdx.forEach((c, k) => {rels[k].cells.push([id, props, relItems(r[c + 1]).filter(Boolean).map(m => m[2])]); props[keys[c]] = r[c + 1] ? relItems(r[c + 1]).filter(Boolean).map(m => plainTitle(m[1])).join(', ') : null});
+      laterRows.push(() => W.row(id, priv, {db: n.id, title: t, props, order: i})); if (!titles.has(t)) titles.set(t, []); titles.get(t).push(id); if (!anyRows.has(t)) anyRows.set(t, []); anyRows.get(t).push({id, db: n})});
     dbRows.set(n, titles);
   }
   const plannedParent = new Map();
@@ -352,7 +361,29 @@ function importMarkdown(entries, ctx) {
     }
     return {e, n, parent: plannedParent.get(n) || parent, title, text, row};
   });
+  for (const {n, parent, row} of plan) if (row === 'new') rowDb.set(n.id, parent);
+  // Relations: now that every row page has its row's id, the paths in relation cells can be turned into row ids.
+  const relTo = from => x => {let t; try {t = decodeURIComponent(x)} catch {t = x}
+    for (let d = path.posix.dirname(from); ; d = path.posix.dirname(d)) {const p = path.posix.normalize(path.posix.join(d === '.' ? '' : d, t)); if (!p.startsWith('..') && node.has(p) && rowDb.has(node.get(p).id)) return node.get(p).id; if (d === '.' || d === '/' || !d) return null}};
+  const madeRel = [];
+  for (const c of relCols) {
+    const at = relTo(c.from); const ids = c.cells.map(([rid, , paths]) => [rid, paths.map(at)]); const all = ids.flatMap(([, l]) => l);
+    if (!all.length || all.filter(Boolean).length < all.length * 0.8) continue;   // mostly unresolved: keep the titles as text
+    const count = new Map(); for (const id of all) if (id) count.set(rowDb.get(id), (count.get(rowDb.get(id)) || 0) + 1);
+    const target = [...count].sort((a, b) => b[1] - a[1])[0][0];
+    madeRel.push({c, target, links: new Map(ids.map(([rid, l]) => [rid, [...new Set(l.filter(Boolean))]]))});
+  }
+  // Notion exports both sides of a two-way relation; pair columns whose links mirror each other.
+  const mirror = (a, b) => {let n = 0, ok = 0; for (const [rid, l] of a.links) for (const t of l) {n++; if ((b.links.get(t) || []).includes(rid)) ok++} return n && ok / n >= 0.9};
+  for (const a of madeRel) {
+    if (!a.paired) a.c.schema[a.c.key] = {type: 'relation', target: a.target.id};
+    const b = madeRel.find(b => b !== a && b.c.db === a.target && b.target === a.c.db && !b.paired && mirror(a, b) && mirror(b, a));
+    if (b && !a.paired) {a.paired = b.paired = true; a.c.schema[a.c.key].twoWay = b.c.key; b.c.schema[b.c.key] = {type: 'relation', target: a.c.db.id, twoWay: a.c.key}}
+  }
+  for (const a of madeRel) for (const [rid, props] of a.c.cells) props[a.c.key] = a.links.get(rid);
+  if (madeRel.length) W.counts.relations = (W.counts.relations || 0) + madeRel.length;
   for (const write of laterDbs) write();
+  for (const write of laterRows) write();
   // Pass 2: write.
   for (const {e, n, parent, title, text, row} of plan) {
     const content = convert(e.name, text, priv).trim();

@@ -199,6 +199,35 @@ test('quirks of a real Notion export: folders without ids, unflagged names, call
   assert.equal(pages.find(d => d.id === zed.id).data.content, 'Only in the source table.');
 });
 
+test('relations in a Notion export become linked rows, two-way where both sides were exported', async () => {
+  const hx = n => String(n).repeat(32).slice(0, 32);
+  const P = hx(21), Q = hx(22), A = hx(23), B2 = hx(24), Z = hx(25);
+  const enc = s => encodeURIComponent(s).replace(/%2F/g, '/');
+  const zip = Buffer.from(writeZip([
+    {name: `Ws/Projects ${P}_all.csv`, data: `Name,Tasks,Notes\nApollo,"${'Wire up'} (${enc(`Tasks/Wire up ${A}.md`)}), Test (it) (${enc(`Tasks/Test (it) ${B2}.md`)})",Gone (${enc(`Old/Gone ${hx(26)}.md`)})\nZephyr,,\n`},
+    {name: `Ws/Tasks ${Q}_all.csv`, data: `Name,Project,Blocked by\nWire up,Apollo (${enc(`Projects/Apollo ${Z}.md`)}),\nTest (it),Apollo (${enc(`Projects/Apollo ${Z}.md`)}),Wire up (${enc(`Tasks/Wire up ${A}.md`)})\n`},
+    {name: `Ws/Projects/Apollo ${Z}.md`, data: '# Apollo\n\nTasks: Wire up, Test (it)\n\nThe moon.'},
+    {name: `Ws/Tasks/Wire up ${A}.md`, data: '# Wire up\n\nCables.'},
+    {name: `Ws/Tasks/Test (it) ${B2}.md`, data: '# Test (it)\n\nChecks.'},
+  ]));
+  const C = await start(); apps.push(C.app); const co = C.client();
+  await co('POST', '/api/signup', {email: 'r@example.test', name: 'Rel', password: pw()});
+  const r = await co('POST', '/api/import?into=shared', new Uint8Array(zip));
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.equal(r.json.counts.relations, 3);
+  const dbs = await docs(co, 'dbs'); const rows = (await docs(co, 'rows')).map(d => ({id: d.id, ...d.data, props: JSON.parse(d.data.props)}));
+  const db = t => dbs.find(d => d.data.title === t); const sch = t => JSON.parse(db(t).data.sources)[0].schema; const row = t => rows.find(x => x.title === t);
+  assert.deepEqual(sch('Projects').Tasks, {type: 'relation', target: db('Tasks').id, twoWay: 'Project'});
+  assert.deepEqual(sch('Tasks').Project, {type: 'relation', target: db('Projects').id, twoWay: 'Tasks'});
+  assert.deepEqual(sch('Tasks')['Blocked by'], {type: 'relation', target: db('Tasks').id}, 'a one-way relation to its own table');
+  assert.deepEqual(sch('Projects').Notes, {type: 'text'}, 'a column whose pages are not in the export keeps its titles as text');
+  assert.deepEqual(row('Apollo').props.Tasks, [row('Wire up').id, row('Test (it)').id], 'a title with parentheses still resolves');
+  assert.deepEqual(row('Zephyr').props.Tasks, []);
+  assert.deepEqual(row('Wire up').props.Project, [row('Apollo').id]);
+  assert.deepEqual(row('Test (it)').props['Blocked by'], [row('Wire up').id]);
+  assert.equal(row('Apollo').props.Notes, 'Gone', 'only the title is kept, not the path');
+  assert.equal(rows.filter(x => x.title === 'Apollo').length, 1, 'the row page joins its row');
+});
+
 test('zip safety: climbing names, bombs, encryption and damage are refused', () => {
   const evil = Buffer.from(writeZip([{name: 'aa/evil.txt', data: 'x'}]));
   for (let i = evil.indexOf('aa/evil'); i >= 0; i = evil.indexOf('aa/evil', i + 1)) evil.write('..', i);
