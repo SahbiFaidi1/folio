@@ -75,7 +75,8 @@ const rowsOf = (dbId, src) => {
   for (const [id, o] of S.ovRows) if (!seen.has(id) && o.db === dbId && (o.src | 0) === src && !o.deleted) out.push(row(id));
   return out;
 };
-const allIds = () => {const s = new Set([...S.seedPages.keys(), ...S.ovPages.keys(), ...S.seedDbs.keys(), ...S.ovDbs.keys()]); return [...s]};
+// Every page and database this person can see (hidden imported copies are left out).
+const allIds = () => {const s = new Set([...S.seedPages.keys(), ...S.ovPages.keys(), ...S.seedDbs.keys(), ...S.ovDbs.keys()]); return [...s].filter(id => kindOf(id))};
 const userName = u => {const id = String(u || '').replace('user://', ''); return S.users[id] || S.names[id] || (/^[0-9a-f-]{32,36}$/.test(id) ? 'Former member' : id) || 'Someone'};
 
 /* ---------- order of children by position in the parent's content ---------- */
@@ -168,6 +169,8 @@ function renderContent(host, md) {
 
 /* ---------- shared storage ---------- */
 const PEND = new Map();
+// Where each stored copy lives, per collection: a database row and its page share one id but are stored apart.
+const LOCC = new Map();
 let QUIET = 0; // while an item moves with everything inside it, redraw once at the end
 const seedHas = (col, id) => (col === 'pages' ? S.seedPages : col === 'rows' ? S.seedRows : S.seedDbs).has(id);
 // opts.expect: the saved version this write builds on. Where the store can check it, a write over a newer version
@@ -178,9 +181,9 @@ async function write(col, id, data, opts = {}) {
   map.set(id, decode(col, data)); KIDS = null; if (!QUIET) refresh();
   if (!S.db) {toast('Not saved: shared storage is not connected (sign in to edit).'); return false}
   // Imported items are in the shared space until someone moves them.
-  const was = S.loc.get(id) || (seedHas(col, id) ? 'shared' : undefined); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
+  const was = LOCC.get(key) || (seedHas(col, id) ? 'shared' : S.loc.get(id)); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
   const want = par ? locOf(par) : data.space === 'Private' ? (was === 'owner' ? 'owner' : 'mine') : was || 'shared';
-  S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want);
+  S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want); LOCC.set(key, S.loc.get(id));
   const path = colPath(col, S.loc.get(id)) + '/' + id; const oldPath = was && was !== S.loc.get(id) ? colPath(col, was) + '/' + id : null;
   const prev = PEND.get(key) || Promise.resolve();
   const check = S.db.cas && opts.expect != null ? {expect: opts.expect} : undefined;
@@ -275,7 +278,7 @@ async function connect() {
       const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs; const mine = new Set();
       db.collection(colPath(col, loc)).onSnapshot(snap => {
         let ch = false; const marks = new Set();
-        for (const d of snap.docs) {if (d.data()?.moved) {marks.add(d.id); continue} if (S.loc.has(d.id) && S.loc.get(d.id) !== loc && PEND.has(col + '/' + d.id)) continue; /* the copy this person just moved away */ mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if (!o || o.updatedAt !== v.updatedAt) {map.set(d.id, v); ch = true}}
+        for (const d of snap.docs) {if (d.data()?.moved) {marks.add(d.id); continue} const k = col + '/' + d.id; if (LOCC.has(k) && LOCC.get(k) !== loc && PEND.has(k)) continue; LOCC.set(k, loc); /* the copy this person just moved away */ mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if (!o || o.updatedAt !== v.updatedAt) {map.set(d.id, v); ch = true}}
         const ids = new Set(snap.docs.filter(d => !d.data()?.moved).map(d => d.id)); if (!snap.metadata?.fromCache) for (const k of [...mine]) if (!ids.has(k) && !PEND.has(col + '/' + k)) {mine.delete(k); map.delete(k); ch = true}
         if (loc === 'shared') {const H = S.hid[col]; for (const k of marks) if (!H.has(k)) {H.add(k); ch = true} for (const k of [...H]) if (!marks.has(k)) {H.delete(k); ch = true}}
         if (ch) {KIDS = null; refresh(true)}
