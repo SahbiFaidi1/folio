@@ -6,6 +6,7 @@ import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createApp} from '../server/index.js';
+import {merge} from './cookies.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'folio-sec-'));
 const seed = path.join(dir, 'seed'); mkdirSync(path.join(seed, 'data'), {recursive: true});
@@ -20,7 +21,7 @@ function client() {
   let cookie = '';
   const c = async (method, url, body, headers = {}) => {
     const r = await fetch(base + url, {method, redirect: 'manual', headers: {'X-Folio': '1', 'Content-Type': 'application/json', ...(cookie ? {Cookie: cookie} : {}), ...headers}, body: body === undefined ? undefined : JSON.stringify(body)});
-    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    cookie = merge(cookie, r);
     return {status: r.status, json: await r.json().catch(() => null), headers: r.headers};
   };
   c.cookie = () => cookie; return c;

@@ -11,6 +11,7 @@ import {createApp} from '../server/index.js';
 import {isPrivateAddress, safeRequest} from '../server/integrations/net.js';
 import {toICS, parseICS} from '../server/integrations/calendar.js';
 import {sniff} from '../server/files.js';
+import {merge} from './cookies.mjs';
 
 // A stand-in for the outside world: serves a calendar file and records what is posted to it.
 const got = []; let calendar = '';
@@ -35,7 +36,7 @@ function client() {
   return async (method, url, body, headers = {}) => {
     const raw = body instanceof Uint8Array;
     const r = await fetch(base + url, {method, redirect: 'manual', headers: {'X-Folio': '1', ...(raw ? {} : {'Content-Type': 'application/json'}), ...(cookie ? {Cookie: cookie} : {}), ...headers}, body: raw ? body : body ? JSON.stringify(body) : undefined});
-    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    cookie = merge(cookie, r);
     const buf = Buffer.from(await r.arrayBuffer()); let json = null; try {json = JSON.parse(buf.toString('utf8'))} catch {}
     return {status: r.status, json, text: buf.toString('utf8'), bytes: buf, headers: r.headers};
   };

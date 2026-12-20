@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createApp} from '../server/index.js';
 import {Cal} from '../server/integrations/mycalendars.js';
+import {merge} from './cookies.mjs';
 
 const iso = t => new Date(t).toISOString();
 const ICS = `BEGIN:VCALENDAR
@@ -117,7 +118,7 @@ function client() {
   let cookie = '';
   return async (method, url, body) => {
     const r = await fetch(base + url, {method, headers: {'X-Folio': '1', 'Content-Type': 'application/json', ...(cookie ? {Cookie: cookie} : {})}, body: body === undefined ? undefined : JSON.stringify(body)});
-    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    cookie = merge(cookie, r);
     return {status: r.status, json: await r.json().catch(() => null)};
   };
 }

@@ -8,6 +8,7 @@ import path from 'node:path';
 import {createApp} from '../server/index.js';
 import {readZip, writeZip} from '../server/zip.js';
 import {parseCsv} from '../server/exchange.js';
+import {merge} from './cookies.mjs';
 
 const dirs = [];
 async function start(seed) {
@@ -22,7 +23,7 @@ async function start(seed) {
     return async (method, url, body, headers = {}) => {
       const raw = body instanceof Uint8Array;
       const r = await fetch(base + url, {method, headers: {'X-Folio': '1', ...(raw ? {} : {'Content-Type': 'application/json'}), ...(cookie ? {Cookie: cookie} : {}), ...headers}, body: raw ? body : body ? JSON.stringify(body) : undefined});
-      const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+      cookie = merge(cookie, r);
       const buf = Buffer.from(await r.arrayBuffer()); let json = null; try {json = JSON.parse(buf.toString('utf8'))} catch {}
       return {status: r.status, json, bytes: buf, headers: r.headers};
     };

@@ -8,6 +8,7 @@ import path from 'node:path';
 import {createApp} from '../server/index.js';
 import {exportZip} from '../server/exchange.js';
 import {readZip} from '../server/zip.js';
+import {merge} from './cookies.mjs';
 
 process.env.FOLIO_AI = 'off';
 const dir = mkdtempSync(path.join(os.tmpdir(), 'folio-moves-'));
@@ -24,7 +25,7 @@ function client() {
   let cookie = '';
   return async (method, url, body) => {
     const r = await fetch(base + url, {method, headers: {'Content-Type': 'application/json', 'X-Folio': '1', ...(cookie ? {Cookie: cookie} : {})}, body: body ? JSON.stringify(body) : undefined});
-    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    cookie = merge(cookie, r);
     return {status: r.status, json: await r.json().catch(() => null)};
   };
 }

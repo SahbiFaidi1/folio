@@ -36,6 +36,17 @@ export function makeAuth(store, {openSignup = false} = {}) {
   const q = sql => store.db.prepare(sql);
   const pub = u => u && {id: u.id, email: u.email, name: u.name, role: u.role};
   const count = () => q('SELECT COUNT(*) AS n FROM users').get().n;
+  const MAIN = 'main', wsKey = ws => ws && ws !== MAIN ? ws : null;
+  const liveInvite = code => q('SELECT * FROM invites WHERE code = ? AND used_by IS NULL AND created > ?').get(String(code || '').trim(), Date.now() - INVITE_DAYS * DAY);
+  // Using an invite: for the first workspace it sets the account's role there; for another one it adds a membership.
+  function useInvite(inv, userId) {
+    if (wsKey(inv.ws)) {
+      if (!q('SELECT 1 FROM workspaces WHERE id = ?').get(inv.ws)) throw Object.assign(new Error('That workspace no longer exists.'), {status: 404});
+      q('INSERT INTO members (ws, user, role) VALUES (?, ?, ?) ON CONFLICT(ws, user) DO NOTHING').run(inv.ws, userId, inv.role);
+    } else q("UPDATE users SET role = ? WHERE id = ? AND role = 'none'").run(inv.role, userId);
+    q('UPDATE invites SET used_by = ? WHERE code = ?').run(userId, inv.code);
+    return inv.ws || MAIN;
+  }
 
   function createUser({email, name, pass, role}) {
     const u = {id: newId(), email: String(email).trim().toLowerCase(), name: String(name).trim().slice(0, 80), pass, role, created: Date.now()};
@@ -46,10 +57,16 @@ export function makeAuth(store, {openSignup = false} = {}) {
     count, pub,
     userCount: count,
     byId: id => pub(q('SELECT * FROM users WHERE id = ?').get(id)),
-    all: () => q('SELECT id, email, name, role FROM users ORDER BY created').all(),
+    // People of the first workspace. An account with role 'none' belongs only to other workspaces.
+    all: () => q("SELECT id, email, name, role FROM users WHERE role != 'none' ORDER BY created").all(),
     setRole: (id, role) => q('UPDATE users SET role = ? WHERE id = ? AND role != ?').run(role, id, 'owner'),
     // The owner can never be removed or demoted. Removing anyone else also ends their sessions.
-    remove(id) {const u = q('SELECT role FROM users WHERE id = ?').get(id); if (!u || u.role === 'owner') return false; q('DELETE FROM sessions WHERE user = ?').run(id); q('DELETE FROM users WHERE id = ?').run(id); return true},
+    // Someone who also belongs to other workspaces keeps the account and loses only this workspace.
+    remove(id) {
+      const u = q('SELECT role FROM users WHERE id = ?').get(id); if (!u || u.role === 'owner' || u.role === 'none') return false;
+      if (q('SELECT 1 FROM members WHERE user = ?').get(id)) {q("UPDATE users SET role = 'none' WHERE id = ?").run(id); return 'left'}
+      q('DELETE FROM sessions WHERE user = ?').run(id); q('DELETE FROM users WHERE id = ?').run(id); return 'deleted';
+    },
 
     // The first account owns the workspace. After that an invite code is needed, unless signup is open.
     async signup({email, name, password, invite}) {
@@ -60,11 +77,16 @@ export function makeAuth(store, {openSignup = false} = {}) {
       // Checked after the hashing wait, so two sign-ups at once cannot both become the owner or use one invite.
       if (q('SELECT 1 FROM users WHERE email = ?').get(email)) throw new Error('That email already has an account.');
       if (count() === 0) return createUser({email, name, pass, role: 'owner'});
-      const inv = invite && q('SELECT * FROM invites WHERE code = ? AND used_by IS NULL AND created > ?').get(String(invite).trim(), Date.now() - INVITE_DAYS * DAY);
+      const inv = invite && liveInvite(invite);
       if (!inv && !openSignup) throw new Error('This workspace needs a valid invite code.');
-      const u = createUser({email, name, pass, role: inv ? inv.role : 'member'});
-      if (inv) q('UPDATE invites SET used_by = ? WHERE code = ?').run(u.id, inv.code);
-      return u;
+      // An invite to another workspace makes an account that belongs to that workspace only.
+      const u = store.tx(() => {const u = createUser({email, name, pass, role: inv ? (wsKey(inv.ws) ? 'none' : inv.role) : 'member'}); if (inv) useInvite(inv, u.id); return u});
+      return {...u, ws: inv?.ws || MAIN};
+    },
+    // Someone who already has an account opens an invite: they join that workspace.
+    join(userId, code) {
+      const inv = liveInvite(code); if (!inv) throw Object.assign(new Error('That invite code is not valid any more. Ask for a new one.'), {status: 400});
+      return store.tx(() => useInvite(inv, userId));
     },
     async login(email, password) {
       const u = q('SELECT * FROM users WHERE email = ?').get(String(email || '').trim().toLowerCase());
@@ -105,12 +127,12 @@ export function makeAuth(store, {openSignup = false} = {}) {
       return q('DELETE FROM sessions WHERE expires < ?').run(now).changes + q('DELETE FROM invites WHERE used_by IS NULL AND created < ?').run(now - INVITE_DAYS * DAY).changes;
     },
 
-    newInvite(role) {
+    newInvite(role, ws = MAIN) {
       const code = randomBytes(9).toString('base64url');
-      q('INSERT INTO invites (code, role, created) VALUES (?, ?, ?)').run(code, role === 'viewer' ? 'viewer' : 'member', Date.now());
+      q('INSERT INTO invites (code, role, created, ws) VALUES (?, ?, ?, ?)').run(code, role === 'viewer' ? 'viewer' : 'member', Date.now(), wsKey(ws));
       return code;
     },
-    invites: () => q('SELECT code, role, created FROM invites WHERE used_by IS NULL AND created > ? ORDER BY created DESC').all(Date.now() - INVITE_DAYS * DAY).map(i => ({code: i.code, role: i.role, expires: i.created + INVITE_DAYS * DAY})),
-    dropInvite: code => q('DELETE FROM invites WHERE code = ? AND used_by IS NULL').run(code)
+    invites: (ws = MAIN) => q('SELECT code, role, created FROM invites WHERE used_by IS NULL AND created > ? AND ws IS ? ORDER BY created DESC').all(Date.now() - INVITE_DAYS * DAY, wsKey(ws)).map(i => ({code: i.code, role: i.role, expires: i.created + INVITE_DAYS * DAY})),
+    dropInvite: (code, ws = MAIN) => q('DELETE FROM invites WHERE code = ? AND used_by IS NULL AND ws IS ?').run(code, wsKey(ws))
   };
 }

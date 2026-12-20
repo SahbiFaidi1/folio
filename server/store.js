@@ -23,7 +23,12 @@ export function openStore(dataDir) {
     CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, role TEXT NOT NULL, created INTEGER NOT NULL, used_by TEXT);
     CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL, by TEXT, PRIMARY KEY (col, id));
+    -- More workspaces besides the first (each keeps its pages in its own folder), and who belongs to which.
+    CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS members (ws TEXT NOT NULL, user TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (ws, user));
   `);
+  // Invite codes name the workspace they let someone into (none: the first workspace). Added to older databases here.
+  if (!db.prepare('PRAGMA table_info(invites)').all().some(c => c.name === 'ws')) db.exec('ALTER TABLE invites ADD COLUMN ws TEXT');
   for (const f of [file, file + '-wal', file + '-shm']) own(f);
   const q = sql => db.prepare(sql);
   return {

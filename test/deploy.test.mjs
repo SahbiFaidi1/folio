@@ -19,7 +19,7 @@ async function withServer(fn) {
   const call = async (method, url, body) => {
     const raw = body instanceof Uint8Array;
     const r = await fetch(base + url, {method, headers: {'X-Folio': '1', ...(raw ? {} : {'Content-Type': 'application/json'}), ...(cookie ? {Cookie: cookie} : {})}, body: raw ? body : body ? JSON.stringify(body) : undefined});
-    const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
+    cookie = merge(cookie, r);
     const buf = Buffer.from(await r.arrayBuffer()); let json = null; try {json = JSON.parse(buf.toString())} catch {}
     return {status: r.status, json, bytes: buf};
   };
@@ -80,6 +80,7 @@ test('the container setup keeps personal data out of the image and the app off t
 import {writeFileSync, statSync, mkdirSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {install, paths} from '../scripts/mac-host.mjs';
+import {merge} from './cookies.mjs';
 
 test('an encrypted backup is unreadable without the key, refuses a wrong key or a changed file, and restores', async () => {
   const d2 = path.join(dir, 'enc-data'), o2 = path.join(dir, 'enc-out'), key = path.join(dir, 'k1'), bad = path.join(dir, 'k2');
