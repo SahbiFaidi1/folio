@@ -26,7 +26,7 @@ const S = {
   open: new Set(LS.get('open', [])), favs: LS.get('favs', []), recent: LS.get('recent', []),
   loc: new Map(), // id -> 'shared' | 'mine' (only you) | 'owner' (workspace owner only)
   // Imported items someone moved out of the shared space: the shared store keeps only a marker, and nobody else sees them.
-  hid: {pages: new Set(), rows: new Set(), dbs: new Set()}
+  hid: {pages: new Set(), rows: new Set(), dbs: new Set()}, cmLoc: new Map()
 };
 const FILE_RE = /^files\/[A-Za-z0-9_-]{22}$/;
 const colPath = (col, loc) => loc === 'mine' && S.me ? `data/users/${S.me}/lists/${col}` : loc === 'owner' ? 'owner' + col : col;
@@ -168,11 +168,12 @@ function renderContent(host, md) {
 
 /* ---------- shared storage ---------- */
 const PEND = new Map();
+let QUIET = 0; // while an item moves with everything inside it, redraw once at the end
 const seedHas = (col, id) => (col === 'pages' ? S.seedPages : col === 'rows' ? S.seedRows : S.seedDbs).has(id);
 async function write(col, id, data) {
   const key = col + '/' + id; data = {...data, updatedAt: Date.now(), by: S.me || null};
   const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs;
-  map.set(id, decode(col, data)); KIDS = null; refresh();
+  map.set(id, decode(col, data)); KIDS = null; if (!QUIET) refresh();
   if (!S.db) {toast('Not saved: shared storage is not connected (sign in to edit).'); return false}
   // Imported items are in the shared space until someone moves them.
   const was = S.loc.get(id) || (seedHas(col, id) ? 'shared' : undefined); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
@@ -182,10 +183,37 @@ async function write(col, id, data) {
   const prev = PEND.get(key) || Promise.resolve();
   const p = prev.then(() => S.db.doc(path).set(data)).then(() => oldPath && leave(oldPath, was)).then(() => true)
     .catch(e => (toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'), false));
-  PEND.set(key, p); return p;
+  PEND.set(key, p);
+  // Whatever is inside goes where the item goes: sub-pages, databases, their rows and the comments on all of them.
+  if (oldPath) {moveComments(id); moveInside(id)}
+  return p;
 }
 // Leaving the shared space leaves a marker with no content behind, so an imported copy stops showing for everyone else.
 const leave = (path, was) => was === 'shared' ? S.db.doc(path).set({moved: true, updatedAt: Date.now()}) : unshare(path);
+function moveInside(id) {
+  const pages = [], rows = new Set();
+  for (const k of allIds()) if (k !== id && parentOf(k) === id) pages.push(k);
+  if (isDb(id)) {
+    for (const src of S.seedDbs.get(id)?.sources || []) for (const r of src.rows) rows.add(r.id);
+    for (const r of S.ovDbs.get(id)?._rows || []) rows.add(r.id);
+    for (const [k, o] of S.ovRows) if (o.db === id) rows.add(k);
+  }
+  if (!pages.length && !rows.size) return;
+  QUIET++;
+  try {
+    for (const k of pages) {if (isDb(k)) saveDb(k, () => {}); else if (isRow(k)) saveRow(k, {}); else if (page(k)) savePage(k, {})}
+    for (const k of rows) {if (!row(k)) continue; saveRow(k, {}); if (S.ovPages.has(k) || S.seedPages.has(k)) savePage(k, {})}
+  } finally {QUIET--}
+  if (!QUIET) refresh();
+}
+function moveComments(id) {
+  const to = locOf(id) === 'mine' && !S.me ? 'owner' : locOf(id);
+  for (const [cid, c] of S.comments) {
+    if (c.page !== id || c.moved) continue; const from = S.cmLoc.get(cid) || 'shared'; if (from === to) continue;
+    const doc = {...c}; delete doc.id; S.cmLoc.set(cid, to);
+    S.db.doc(colPath('comments', to) + '/' + cid).set(doc).then(() => from === 'shared' ? S.db.doc(colPath('comments', from) + '/' + cid).set({moved: true, deleted: true, at: Date.now()}) : unshare(colPath('comments', from) + '/' + cid)).catch(() => {});
+  }
+}
 // Removes the copy left behind when an item moves to another location. Where the store cannot delete, a tombstone
 // without any content replaces it, so nothing of the item stays readable there.
 async function unshare(path) {
@@ -234,7 +262,7 @@ async function connect() {
         if (ch) {KIDS = null; refresh(true)}
       }, e => {if (!quiet) toast('Shared storage error: ' + (e && e.message || e))});
     };
-    for (const cl of ['shared', 'mine', 'owner']) if (cl !== 'mine' || S.me) db.collection(colPath('comments', cl)).onSnapshot(snap => {let ch = false; for (const d of snap.docs) {const v = {...d.data(), id: d.id}; const o = S.comments.get(d.id); if (!o || o.at !== v.at || o.resolved !== v.resolved || o.deleted !== v.deleted || o.text !== v.text) {S.comments.set(d.id, v); ch = true}} if (ch) {drawComments(); paintComments(); updCmBtn()}}, () => {});
+    for (const cl of ['shared', 'mine', 'owner']) if (cl !== 'mine' || S.me) db.collection(colPath('comments', cl)).onSnapshot(snap => {let ch = false; for (const d of snap.docs) {const v = {...d.data(), id: d.id}; if (!v.moved) S.cmLoc.set(d.id, cl); else if (S.cmLoc.get(d.id) !== cl) continue; const o = S.comments.get(d.id); if (!o || o.at !== v.at || o.resolved !== v.resolved || o.deleted !== v.deleted || o.text !== v.text) {S.comments.set(d.id, v); ch = true}} if (ch) {drawComments(); paintComments(); updCmBtn()}}, () => {});
     S.lib = new Map(); try {db.collection('library').onSnapshot(snap => {S.lib = new Map(snap.docs.map(d => [d.id, d.data()])); S.libOk = true}, () => {})} catch {}
     for (const col of ['pages', 'rows', 'dbs']) {listen(col, 'shared'); if (S.me) listen(col, 'mine', true); listen(col, 'owner', true)}
   } catch (e) {settled = true; clearTimeout(tm); $('#who').textContent = 'Read-only snapshot'}
@@ -1286,7 +1314,7 @@ function cmHtml(t) {
 function cmWrite(id, data) {
   if (!S.db) {toast('Not saved: sign in to comment.'); return}
   const doc = {...(S.comments.get(id) || {}), ...data}; delete doc.id; S.comments.set(id, {...doc, id}); drawComments(); paintComments(); updCmBtn();
-  const loc = locOf(doc.page); return S.db.doc(colPath('comments', loc === 'mine' && !S.me ? 'owner' : loc) + '/' + id).set(doc).catch(e => toast('Could not save the comment: ' + (e && e.message || 'refused') + '. You may only have view access.'));
+  const loc = locOf(doc.page), at = loc === 'mine' && !S.me ? 'owner' : loc; S.cmLoc.set(id, at); return S.db.doc(colPath('comments', at) + '/' + id).set(doc).catch(e => toast('Could not save the comment: ' + (e && e.message || 'refused') + '. You may only have view access.'));
 }
 function addComment(text, quote, root) {
   text = text.trim(); if (!text) return; const id = newId();
