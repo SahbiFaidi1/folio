@@ -145,6 +145,6 @@ window.claude = {
     const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'refused'); return j;
   }
 };
-// The name in the corner opens Settings (people, AI, sign out).
-addEventListener('DOMContentLoaded', () => {ME.then(j => {const n = document.querySelector('#wsName'); if (n && j.name) {n.textContent = j.name; document.title = j.name; document.querySelector('.logo').textContent = j.name[0].toUpperCase()}}).catch(() => {}); const w = document.querySelector('#who'); if (w) {w.style.cursor = 'pointer'; w.title = 'Settings'; w.addEventListener('click', () => {location.href = '/settings.html'})}});
+// The workspace name in the corner shows the server's name. Settings (people, AI, sign out) is in its menu.
+addEventListener('DOMContentLoaded', () => {ME.then(j => {const n = document.querySelector('#wsName'); if (n && j.name) {n.textContent = j.name; document.title = j.name; document.querySelector('.logo').textContent = j.name[0].toUpperCase()}}).catch(() => {}); });
 }
