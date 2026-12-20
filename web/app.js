@@ -24,7 +24,9 @@ const S = {
   ovPages: new Map(), ovRows: new Map(), ovDbs: new Map(),
   db: null, user: null, me: null, names: {}, cur: '', editing: null, vs: LS.get('vs', {}),
   open: new Set(LS.get('open', [])), favs: LS.get('favs', []), recent: LS.get('recent', []),
-  loc: new Map() // id -> 'shared' | 'mine' (only you) | 'owner' (workspace owner only)
+  loc: new Map(), // id -> 'shared' | 'mine' (only you) | 'owner' (workspace owner only)
+  // Imported items someone moved out of the shared space: the shared store keeps only a marker, and nobody else sees them.
+  hid: {pages: new Set(), rows: new Set(), dbs: new Set()}
 };
 const FILE_RE = /^files\/[A-Za-z0-9_-]{22}$/;
 const colPath = (col, loc) => loc === 'mine' && S.me ? `data/users/${S.me}/lists/${col}` : loc === 'owner' ? 'owner' + col : col;
@@ -34,19 +36,22 @@ const CSS = $('#css').textContent;
 const toast = (m, ms = 2600) => {const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', ms)};
 
 /* ---------- effective model ---------- */
-const page = id => {const s = S.seedPages.get(id), o = S.ovPages.get(id); if (!s && !o) return null; return o ? {...(s || {}), ...o, id} : s};
+const seedPage = id => S.hid.pages.has(id) ? undefined : S.seedPages.get(id);
+const seedDb = id => S.hid.dbs.has(id) ? undefined : S.seedDbs.get(id);
+const seedRow = id => S.hid.rows.has(id) ? undefined : S.seedRows.get(id);
+const page = id => {const s = seedPage(id), o = S.ovPages.get(id); if (!s && !o) return null; return o ? {...(s || {}), ...o, id} : s};
 const dbMeta = id => {
-  const s = S.seedDbs.get(id), o = S.ovDbs.get(id); if (!s && !o) return null;
+  const s = seedDb(id), o = S.ovDbs.get(id); if (!s && !o) return null;
   const base = s ? {...s, sources: s.sources.map(x => ({name: x.name, url: x.url, schema: x.schema, views: x.views, total: x.total}))} : {};
   return o ? {...base, ...o, id, sources: o.sources || base.sources} : base;
 };
 const row = id => {
-  const s = S.seedRows.get(id), o = S.ovRows.get(id); if (!s && !o) return null;
+  const s = seedRow(id), o = S.ovRows.get(id); if (!s && !o) return null;
   if (!o) return s;
   return {...(s || {}), ...o, id, props: {...(s?.props || {}), ...(o.props || {})}};
 };
-const isRow = id => S.seedRows.has(id) || S.ovRows.has(id);
-const isDb = id => S.seedDbs.has(id) || S.ovDbs.has(id);
+const isRow = id => !!seedRow(id) || S.ovRows.has(id);
+const isDb = id => !!seedDb(id) || S.ovDbs.has(id);
 const kindOf = id => isDb(id) ? 'db' : isRow(id) ? 'row' : page(id) ? 'page' : null;
 const titleOf = id => {const k = kindOf(id); if (k === 'db') return dbMeta(id).title || 'Untitled database'; if (k === 'row') return row(id).title || 'Untitled'; if (k === 'page') return page(id).title || 'Untitled'; return null};
 const NICON = {clipping: '📎', target: '🎯', laptop: '💻', badge: '📛', conversation: '💬', megaphone: '📣', checklist: '☑️', document: '📄', calendar: '📅', book: '📖', light: '💡', bookmark: '🔖', chart: '📊', person: '👤', people: '👥', home: '🏠', star: '⭐', flag: '🚩', globe: '🌐', briefcase: '💼', gear: '⚙️', mail: '✉️', phone: '📞', lock: '🔒', rocket: '🚀', money: '💰', reorder: '☰', map: '📍', wifi: '📶', color: '🎨', alert: '⚠️', info: 'ℹ️', link: '🔗', clock: '🕒', bell: '🔔', heart: '❤️', search: '🔍', pin: '📌', table: '📋', list: '📋', checkmark: '✅', question: '❓', warning: '⚠️'};
@@ -65,7 +70,7 @@ const parentOf = id => {const k = kindOf(id); if (k === 'row') return row(id).db
 const gone = id => {let x = id, n = 0; while (x && n++ < 40) {const k = kindOf(x); const o = k === 'db' ? dbMeta(x) : k === 'row' ? row(x) : page(x); if (!o || o.deleted) return !!o; x = parentOf(x)} return false};
 const rowsOf = (dbId, src) => {
   const out = []; const seen = new Set();
-  const d = S.seedDbs.get(dbId); if (d && d.sources[src]) for (const r of d.sources[src].rows) {seen.add(r.id); const e = row(r.id); if (e && !e.deleted) out.push(e)}
+  const d = seedDb(dbId); if (d && d.sources[src]) for (const r of d.sources[src].rows) {seen.add(r.id); const e = row(r.id); if (e && !e.deleted) out.push(e)}
   const od = S.ovDbs.get(dbId); if (od && od._rows) for (const r of od._rows) if ((r.src | 0) === src && !seen.has(r.id)) {seen.add(r.id); const e = row(r.id); if (e && !e.deleted) out.push(e)}
   for (const [id, o] of S.ovRows) if (!seen.has(id) && o.db === dbId && (o.src | 0) === src && !o.deleted) out.push(row(id));
   return out;
@@ -163,19 +168,24 @@ function renderContent(host, md) {
 
 /* ---------- shared storage ---------- */
 const PEND = new Map();
+const seedHas = (col, id) => (col === 'pages' ? S.seedPages : col === 'rows' ? S.seedRows : S.seedDbs).has(id);
 async function write(col, id, data) {
   const key = col + '/' + id; data = {...data, updatedAt: Date.now(), by: S.me || null};
   const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs;
   map.set(id, decode(col, data)); KIDS = null; refresh();
-  if (!S.db) {toast('Not saved: shared storage is not connected (sign in to edit).'); return}
-  const was = S.loc.get(id); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
+  if (!S.db) {toast('Not saved: shared storage is not connected (sign in to edit).'); return false}
+  // Imported items are in the shared space until someone moves them.
+  const was = S.loc.get(id) || (seedHas(col, id) ? 'shared' : undefined); const par = col === 'rows' ? data.db : ('parent' in data ? data.parent : parentOf(id));
   const want = par ? locOf(par) : data.space === 'Private' ? (was === 'owner' ? 'owner' : 'mine') : was || 'shared';
   S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want);
   const path = colPath(col, S.loc.get(id)) + '/' + id; const oldPath = was && was !== S.loc.get(id) ? colPath(col, was) + '/' + id : null;
   const prev = PEND.get(key) || Promise.resolve();
-  const p = prev.then(() => S.db.doc(path).set(data)).then(() => oldPath && unshare(oldPath)).catch(e => toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'));
+  const p = prev.then(() => S.db.doc(path).set(data)).then(() => oldPath && leave(oldPath, was)).then(() => true)
+    .catch(e => (toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'), false));
   PEND.set(key, p); return p;
 }
+// Leaving the shared space leaves a marker with no content behind, so an imported copy stops showing for everyone else.
+const leave = (path, was) => was === 'shared' ? S.db.doc(path).set({moved: true, updatedAt: Date.now()}) : unshare(path);
 // Removes the copy left behind when an item moves to another location. Where the store cannot delete, a tombstone
 // without any content replaces it, so nothing of the item stays readable there.
 async function unshare(path) {
@@ -217,9 +227,10 @@ async function connect() {
     const listen = (col, loc, quiet) => {
       const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs; const mine = new Set();
       db.collection(colPath(col, loc)).onSnapshot(snap => {
-        let ch = false;
-        for (const d of snap.docs) {if (d.data()?.moved) continue; mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if (!o || o.updatedAt !== v.updatedAt) {map.set(d.id, v); ch = true}}
+        let ch = false; const marks = new Set();
+        for (const d of snap.docs) {if (d.data()?.moved) {marks.add(d.id); continue} if (S.loc.has(d.id) && S.loc.get(d.id) !== loc && PEND.has(col + '/' + d.id)) continue; /* the copy this person just moved away */ mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if (!o || o.updatedAt !== v.updatedAt) {map.set(d.id, v); ch = true}}
         const ids = new Set(snap.docs.filter(d => !d.data()?.moved).map(d => d.id)); if (!snap.metadata?.fromCache) for (const k of [...mine]) if (!ids.has(k) && !PEND.has(col + '/' + k)) {mine.delete(k); map.delete(k); ch = true}
+        if (loc === 'shared') {const H = S.hid[col]; for (const k of marks) if (!H.has(k)) {H.add(k); ch = true} for (const k of [...H]) if (!marks.has(k)) {H.delete(k); ch = true}}
         if (ch) {KIDS = null; refresh(true)}
       }, e => {if (!quiet) toast('Shared storage error: ' + (e && e.message || e))});
     };
@@ -488,7 +499,7 @@ function mountDb(el, dbId, opt) {
     if (st.f && st.f.q) {const q = st.f.q.toLowerCase(); const val = r => {if (st.f.p === '__any') return r.title + ' ' + JSON.stringify(r.props) + ' ' + Object.entries(sch).filter(([, s]) => isLive(s)).map(([n, s]) => plainValue(r, n, s)).join(' '); if (st.f.p === '__title') return r.title; const x = plainValue(r, st.f.p, sch[st.f.p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x)}; rows = rows.filter(r => String(val(r) || '').toLowerCase().includes(q))}
     if (st.q) {const q = st.q.toLowerCase(); rows = rows.filter(r => (r.title + ' ' + JSON.stringify(r.props)).toLowerCase().includes(q))}
     if (st.sort) {const {p, dir} = st.sort; const key = r => {const x = p === '__title' ? r.title : plainValue(r, p, sch[p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : x}; rows = rows.slice().sort((a, b) => {const x = key(a), y = key(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * dir})}
-    const total = src.total && src.total > (S.seedDbs.get(dbId)?.sources?.[st.src]?.rows?.length || 0) ? ` · snapshot holds ${S.seedDbs.get(dbId).sources[st.src].rows.length} of ${src.total} rows from the import` : '';
+    const held = seedDb(dbId)?.sources?.[st.src]?.rows?.length; const total = held != null && src.total > held ? ` · snapshot holds ${held} of ${src.total} rows from the import` : '';
     const type = view.type || 'table';
     if (type === 'board') body.innerHTML = boardHtml(dbId, rows, sch, view);
     else if (type === 'gallery') body.innerHTML = galleryHtml(rows, sch);

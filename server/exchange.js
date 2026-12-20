@@ -27,19 +27,20 @@ function gather({store, seedDir, user}) {
     (d.sources || []).forEach((s, src) => (s.rows || []).forEach((r, i) => rows.set(r.id, {id: r.id, db: d.id, src, title: r.title || '', icon: r.icon || null, props: r.props || {}, order: i, private: false})));
   }
   const places = [['', false]].concat([[`data/users/${user.id}/lists/`, true]], user.role === 'owner' ? [['owner', true]] : []);
+  // A marker in the shared space means someone moved that item out of it: the imported copy is left out.
   for (const [prefix, priv] of places) {
     for (const {id, data: o} of store.list(prefix + 'pages')) {
-      if (o.moved) continue; if (o.deleted) {pages.delete(id); continue}
+      if (o.moved) {if (!priv) pages.delete(id); continue} if (o.deleted) {pages.delete(id); continue}
       const {prev, by, ...rest} = o; pages.set(id, {...(pages.get(id) || {}), ...rest, id, private: priv});
     }
     for (const {id, data: o} of store.list(prefix + 'dbs')) {
-      if (o.moved) continue; if (o.deleted) {dbs.delete(id); continue}
+      if (o.moved) {if (!priv) dbs.delete(id); continue} if (o.deleted) {dbs.delete(id); continue}
       const base = dbs.get(id) || {sources: []}; const src = parse(o.sources, null);
       dbs.set(id, {id, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, parent: o.parent ?? base.parent ?? null, inline: o.inline ?? base.inline ?? false, private: priv,
         sources: (Array.isArray(src) && src.length ? src : base.sources).map(s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []}))});
     }
     for (const {id, data: o} of store.list(prefix + 'rows')) {
-      if (o.moved) continue; if (o.deleted) {rows.delete(id); continue}
+      if (o.moved) {if (!priv) rows.delete(id); continue} if (o.deleted) {rows.delete(id); continue}
       const base = rows.get(id) || {};
       rows.set(id, {id, db: o.db ?? base.db, src: (o.src ?? base.src ?? 0) | 0, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, props: {...(base.props || {}), ...parse(o.props, {})}, order: o.order ?? base.order ?? 0, private: priv});
     }

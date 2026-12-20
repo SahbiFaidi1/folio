@@ -1,7 +1,7 @@
 // Folio server: static web app, accounts, document storage with live updates, uploads, integrations, and the AI proxy.
 // Node's standard library only (plus the Claude SDK in ai/providers/anthropic.js).
 import http from 'node:http';
-import {createReadStream, existsSync, statSync} from 'node:fs';
+import {createReadStream, existsSync, statSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
@@ -88,6 +88,16 @@ export function createApp(opts = {}) {
     if (!st || !st.isFile()) {res.writeHead(404, {'Content-Type': 'text/plain'}); return res.end('Not found')}
     res.writeHead(200, {'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache});
     createReadStream(file).pipe(res);
+  }
+  // The imported workspace, without what someone has since moved out of the shared space: those pages, databases
+  // and rows are not sent to anyone. Their own private copy is in that person's private collections.
+  const seedCache = new Map();
+  function seedVisible(file, isPages) {
+    const mt = statSync(file).mtimeMs; let c = seedCache.get(file);
+    if (!c || c.mt !== mt) {c = {mt, data: JSON.parse(readFileSync(file, 'utf8'))}; seedCache.set(file, c)}
+    if (isPages) {const gone = store.movedIds('pages'); return gone.size ? c.data.filter(x => !gone.has(x.id)) : c.data}
+    const gone = store.movedIds('dbs'), rows = store.movedIds('rows'); if (!gone.size && !rows.size) return c.data;
+    return c.data.filter(d => !gone.has(d.id)).map(d => rows.size ? {...d, sources: (d.sources || []).map(s => ({...s, rows: (s.rows || []).filter(r => !rows.has(r.id))}))} : d);
   }
   const inside = (dir, rel) => {const f = path.resolve(dir, '.' + path.posix.normalize('/' + rel)); return f === dir || f.startsWith(dir + path.sep) ? f : null};
 
@@ -216,6 +226,10 @@ export function createApp(opts = {}) {
       if (p.startsWith('/files/')) {
         const f = files.get(p.slice(7)); if (!files.mayRead(user, f)) throw new HttpError(404, 'Not found.');
         return files.serve(res, f);
+      }
+      if (p === '/data/pages.json' || p === '/data/dbs.json') {
+        const f = inside(seedDir, p.slice(1)); if (!f || !existsSync(f)) return send(res, 200, []);
+        return send(res, 200, seedVisible(f, p === '/data/pages.json'), {'Cache-Control': 'private, no-cache'});
       }
       if (p.startsWith('/data/') || p.startsWith('/img/')) {
         const f = inside(seedDir, p.slice(1));
