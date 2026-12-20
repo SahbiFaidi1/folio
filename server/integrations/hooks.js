@@ -24,7 +24,8 @@ export function slackText(ev) {
 export const sign = (secret, body) => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 
 // A delivery that fails (the service is down, a network hiccup) is tried again after 30 seconds and after 5 minutes.
-export function makeHooks({list, nameOf, baseUrl, delayMs = 20000, retryMs = [30000, 300000], request = safeRequest}) {
+// linkTo(id): the address that opens a page or row in the app (null: no links).
+export function makeHooks({list, nameOf, baseUrl, linkTo = baseUrl ? id => `${baseUrl}/#p-${id}` : null, delayMs = 20000, retryMs = [30000, 300000], request = safeRequest}) {
   const timers = new Map(), retries = new Set();
   function attempt(hook, ev, n = 0) {
     deliver(hook, ev).then(err => {
@@ -35,7 +36,7 @@ export function makeHooks({list, nameOf, baseUrl, delayMs = 20000, retryMs = [30
     });
   }
   async function deliver(hook, ev) {
-    const link = baseUrl && ev.type !== 'comment' ? `${baseUrl}/#${ev.id}` : null;
+    const link = linkTo && ev.type !== 'comment' ? linkTo(ev.id) : null;
     const body = hook.type === 'slack' ? JSON.stringify({text: slackText(ev) + (link ? ` <${link}|Open>` : '')}) : JSON.stringify({...ev, ...(link ? {url: link} : {})});
     const headers = {'Content-Type': 'application/json', ...(hook.type === 'json' && hook.secret ? {'X-Folio-Signature': sign(hook.secret, body)} : {})};
     try {const r = await request(hook.url, {method: 'POST', headers, body, maxBytes: 65536, timeoutMs: 8000}); return r.status >= 200 && r.status < 300 ? null : `The service answered ${r.status}.`}

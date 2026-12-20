@@ -353,7 +353,8 @@ const WSNAME = () => $('#wsName')?.textContent || 'Workspace';
 const go = id => {location.hash = id ? 'p-' + id : ''; $('#app').classList.remove('open')};
 function route() {
   const h = location.hash.slice(1);
-  S.cur = h.startsWith('p-') ? h.slice(2) : h === 'trash' || h.startsWith('library') ? h : '';
+  // #p-<id> opens a page or row; a bare #<id> (links in older notifications) does too.
+  S.cur = h.startsWith('p-') ? h.slice(2) : h === 'trash' || h.startsWith('library') ? h : kindOf(h) ? h : '';
   if (S.cur && S.cur !== 'trash' && !S.cur.startsWith('library')) {revealInTree(S.cur); S.recent = [S.cur, ...S.recent.filter(x => x !== S.cur)].slice(0, 12); LS.set('recent', S.recent); S.recentAt[S.cur] = Date.now(); LS.set('recentAt', S.recentAt)}
   for (const b of document.querySelectorAll('.stab')) b.classList.toggle('on', b.id === 'bHome' && !S.cur);
   S.editing = null; CM.draft = null; render(); $('#scroll').scrollTop = 0; drawComments();
