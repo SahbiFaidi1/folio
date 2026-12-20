@@ -8,7 +8,7 @@
   "engines": {"node": ">=22.13"},
   "scripts": {
     "start": "node server/cli.js",
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "desktop": "electron .",
     "package:mac": "node scripts/package-mac.mjs"
   },

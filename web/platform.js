@@ -38,18 +38,29 @@ function listen() {
   es.onmessage = m => {
     const ev = JSON.parse(m.data); const c = COLS.get(ev.col); if (!c) return;
     if (c.loading) return c.queue.push(ev);
+    if (ev.data && (c.docs.get(ev.id)?._rev || 0) > (ev.data._rev || 0)) return; // an older version arriving late
     ev.data === null ? c.docs.delete(ev.id) : c.docs.set(ev.id, ev.data); fire(c);
   };
 }
 const split = p => {const i = p.lastIndexOf('/'); return [p.slice(0, i), p.slice(i + 1)]};
 const db = {
-  cas: true, // this host can refuse a save built on an outdated version
+  cas: true,   // this host can refuse a save built on an outdated version
+  merges: true, // and can merge a save with what others saved meanwhile (see set)
   collection: path => ({onSnapshot(ok, err) {listen(); const c = col(path); const cb = {ok, err}; c.cbs.add(cb); if (!c.loading) queueMicrotask(() => ok(snapshot(c))); return () => c.cbs.delete(cb)}}),
   doc: path => {
     const [cp, id] = split(path);
     return {
       // opts.expect: refuse the save if someone saved a newer version (the error has code 'conflict' and their doc).
-      async set(data, opts) {await call('PUT', '/api/docs', {col: cp, id, data, ...(opts && opts.expect != null ? {expect: opts.expect} : {})}); const c = COLS.get(cp); if (c && !c.loading) {c.docs.set(id, data); fire(c)}},
+      // opts.fields (and opts.props for a row): only these changed, keep everything else as others saved it.
+      // opts.base: the page text this edit started from, so the server merges it with others' text.
+      // Returns the stored document when the server had to merge, so the caller can show it.
+      async set(data, opts = {}) {
+        const body = {col: cp, id, data};
+        for (const k of ['expect', 'base', 'fields', 'props']) if (opts[k] != null) body[k] = opts[k];
+        const j = await call('PUT', '/api/docs', body); const now = j.merged && j.doc ? j.doc : {...data, ...(j.rev ? {_rev: j.rev} : {})};
+        const c = COLS.get(cp); if (c && !c.loading && !((c.docs.get(id)?._rev || 0) > (j.rev || 0))) {c.docs.set(id, now); fire(c)}
+        return {rev: j.rev || 0, merged: !!j.merged, clash: !!j.clash, doc: j.doc};
+      },
       async delete() {await call('DELETE', `/api/docs?col=${encodeURIComponent(cp)}&id=${encodeURIComponent(id)}`); const c = COLS.get(cp); if (c && !c.loading) {c.docs.delete(id); fire(c)}}
     };
   }

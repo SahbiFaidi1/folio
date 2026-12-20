@@ -23,9 +23,29 @@ test('one side deleting while the other edits elsewhere', () => {
   const base = L('a', 'b', 'c', 'd');
   assert.equal(merge3(base, L('a', 'c', 'd'), L('a', 'b', 'c', 'D')).text, L('a', 'c', 'D'));
 });
-test('the same line changed differently: mine wins and it is flagged', () => {
+test('two people editing different words of the same paragraph both keep their edits', () => {
+  const base = L('# Plan', 'We launch the beta on Monday with three customers.', 'end');
+  const r = merge3(base, L('# Plan', 'We launch the public beta on Monday with three customers.', 'end'), L('# Plan', 'We launch the beta on Friday with three customers.', 'end'));
+  assert.deepEqual({...r}, {text: L('# Plan', 'We launch the public beta on Friday with three customers.', 'end'), clash: false});
+  // typing at the end of a line while someone else edits its start
+  assert.equal(merge3('Hello world', 'Hello world, and more', 'Hi world').text, 'Hi world, and more');
+});
+test('the very same words changed differently: both versions are kept and it is flagged', () => {
   const r = merge3(L('a', 'b', 'c'), L('a', 'mine', 'c'), L('a', 'theirs', 'c'));
-  assert.equal(r.text, L('a', 'mine', 'c')); assert.equal(r.clash, true);
+  assert.equal(r.text, L('a', 'mine', 'theirs', 'c')); assert.equal(r.clash, true);
+  // one deletes a line the other edited: the edit survives
+  const d = merge3(L('a', 'old text', 'c'), L('a', 'c'), L('a', 'old text, improved', 'c'));
+  assert.ok(d.text.includes('improved'));
+});
+test('fuzzing: whatever two people type at once, every word either added is in the result', () => {
+  let seed = 7; const rnd = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const vocab = ['alpha', 'beta', 'gamma', 'delta', 'one', 'two', 'three'];
+  for (let k = 0; k < 300; k++) {
+    const base = Array.from({length: 1 + rnd(6)}, () => Array.from({length: 1 + rnd(5)}, () => vocab[rnd(vocab.length)]).join(' '));
+    const edit = (tag) => base.map(l => rnd(3) ? l : l + ' ' + tag + k).concat(rnd(2) ? [tag + 'new' + k] : []);
+    const m = edit('M'), t = edit('T'); const r = merge3(base.join('\n'), m.join('\n'), t.join('\n')).text;
+    for (const w of [...m.join(' ').split(/\s+/), ...t.join(' ').split(/\s+/)].filter(w => /^[MT]/.test(w))) assert.ok(r.includes(w), `${w} lost in case ${k}`);
+  }
 });
 test('identical changes, unchanged sides and empty pages', () => {
   assert.deepEqual({...merge3('a\nb', 'a\nB', 'a\nB')}, {text: 'a\nB', clash: false});

@@ -14,6 +14,7 @@ import {makeIntegrations} from './integrations/index.js';
 import {makeMyCalendars} from './integrations/mycalendars.js';
 import {safeRequest} from './integrations/net.js';
 import {exportZip, importZip} from './exchange.js';
+import {combine} from './merge.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2'};
@@ -164,9 +165,18 @@ export function createApp(opts = {}) {
       if (b.col === 'comments') {const d = checkComment(user, b.id, m === 'DELETE' ? null : b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : {}); if (d) b.data = d}
       if (m === 'DELETE') {store.del(b.col, b.id); publish(b.col, b.id, null); return send(res, 200, {ok: true})}
       if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw new HttpError(400, 'Bad document.');
+      const cur = store.get(b.col, b.id);
       // A save that names the version it builds on is refused when someone saved a newer one meanwhile.
-      if (b.expect != null) {const cur = store.get(b.col, b.id); if (cur && !cur.moved && (cur.updatedAt || 0) !== Number(b.expect)) return send(res, 409, {error: 'Someone saved this first.', code: 'conflict', doc: cur})}
-      store.put(b.col, b.id, b.data, user.id); publish(b.col, b.id, b.data); integrations.onChange(b.col, b.id, b.data, user.id); return send(res, 200, {ok: true});
+      if (b.expect != null && b.base == null && !Array.isArray(b.fields)) {if (cur && !cur.moved && (cur.updatedAt || 0) !== Number(b.expect)) return send(res, 409, {error: 'Someone saved this first.', code: 'conflict', doc: cur})}
+      // Saves that say what they changed (and, for page text, what they started from) are merged with whatever
+      // others saved meanwhile, so people working at the same time never overwrite each other.
+      if (b.base != null && typeof b.base !== 'string') throw new HttpError(400, 'Bad base.');
+      const {doc, merged, clash} = combine(cur, b.data, {base: b.base, fields: Array.isArray(b.fields) ? b.fields.slice(0, 200) : undefined, props: Array.isArray(b.props) ? b.props.slice(0, 500) : undefined});
+      // _rev counts saves of this document on the server, so browsers can tell which version is newer
+      // (their clocks may disagree). Reading, merging and storing happen without a pause in between.
+      const saved = {...doc, _rev: (cur && !cur.moved ? Number(cur._rev) || 0 : 0) + 1};
+      store.put(b.col, b.id, saved, user.id); publish(b.col, b.id, saved); integrations.onChange(b.col, b.id, saved, user.id);
+      return send(res, 200, {ok: true, rev: saved._rev, ...(merged ? {merged: true, clash, doc: saved} : {})});
     }
     if (p === '/api/events' && m === 'GET') {
       let mine = 0; for (const x of streams) if (x.user.id === user.id) mine++;

@@ -195,8 +195,14 @@ async function write(col, id, data, opts = {}) {
   S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want); LOCC.set(key, S.loc.get(id));
   const path = colPath(col, S.loc.get(id)) + '/' + id; const oldPath = was && was !== S.loc.get(id) ? colPath(col, was) + '/' + id : null;
   const prev = PEND.get(key) || Promise.resolve();
-  const check = S.db.cas && opts.expect != null ? {expect: opts.expect} : undefined;
-  const p = prev.then(() => S.db.doc(path).set(data, check)).then(() => oldPath && leave(oldPath, was)).then(() => true)
+  // A host that merges gets told what changed, so others' edits to other fields (and other words) survive.
+  const check = S.db.merges && !oldPath ? {...(opts.fields ? {fields: opts.fields} : {}), ...(opts.props ? {props: opts.props} : {}), ...(opts.base != null ? {base: opts.base} : {})}
+    : S.db.cas && opts.expect != null ? {expect: opts.expect} : undefined;
+  const p = prev.then(() => S.db.doc(path).set(data, check)).then(r => {
+    const o = map.get(id); if (r?.rev && o && !((o._rev || 0) > r.rev)) o._rev = r.rev;
+    if (r?.merged && r.doc) {if (!((map.get(id)?._rev || 0) > r.rev)) map.set(id, decode(col, r.doc)); KIDS = null; if (!QUIET) refresh(true); opts.onMerged?.(r)}
+    opts.onSaved?.(r);
+  }).then(() => oldPath && leave(oldPath, was)).then(() => true)
     .catch(e => e?.code === 'conflict' && opts.onConflict ? opts.onConflict(e.doc || {}) : (toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'), false));
   PEND.set(key, p);
   // Whatever is inside goes where the item goes: sub-pages, databases, their rows and the comments on all of them.
@@ -246,35 +252,47 @@ function decode(col, d) {
 function savePage(id, patch, keepHistory, opts) {
   const cur = page(id) || {};
   const doc = {title: cur.title ?? '', icon: cur.icon ?? null, cover: cur.cover ?? null, parent: cur.parent ?? null, parentType: cur.parentType ?? null, content: cur.content ?? '', deleted: !!cur.deleted, prev: S.ovPages.get(id)?.prev || '[]', ...(cur.space ? {space: cur.space} : {}), ...(cur.order != null ? {order: cur.order} : {}), ...(cur.full ? {full: true} : {}), ...(cur.font ? {font: cur.font} : {}), ...(cur.small ? {small: true} : {})};
-  if (keepHistory && patch.content !== undefined && patch.content !== cur.content) {const h = parseJ(doc.prev, []); h.unshift({content: cur.content || '', title: cur.title || '', at: cur.updatedAt || null, by: cur.by || null}); doc.prev = JSON.stringify(h.slice(0, 5))}
-  return write('pages', id, {...doc, ...patch}, opts);
+  const fields = Object.keys(patch);
+  if (keepHistory && patch.content !== undefined && patch.content !== cur.content) {const h = parseJ(doc.prev, []); h.unshift({content: cur.content || '', title: cur.title || '', at: cur.updatedAt || null, by: cur.by || null}); doc.prev = JSON.stringify(h.slice(0, 5)); fields.push('prev')}
+  return write('pages', id, {...doc, ...patch}, {fields, ...opts});
 }
-// Saving page text while others may be editing the same page. Your edit and theirs are merged line by line;
-// where you both changed the same lines, yours is saved and theirs goes into the page's history, so nothing is lost.
+// Saving page text while others may be editing the same page. Your edit and theirs are merged, word by word
+// where you both worked on the same paragraph. Where you both changed the very same words, both versions are kept
+// next to each other (yours first) and the older text goes into Page history, so nothing anyone typed is lost.
 // base: the text the editor was showing before this edit (what both sides started from).
-function saveContent(id, mine, keepHistory, base, tries = 0) {
+function saveContent(id, mine, keepHistory, base, tries = 0, onSaved) {
   const cur = page(id) || {}; const b = {text: base ?? cur.content ?? ''};
   const theirs = cur.content || ''; let text = mine, clash = false;
   if (theirs !== b.text) ({text, clash} = window.Merge.merge3(b.text, mine, theirs));
-  if (theirs !== b.text) nameOf(cur.by).then(n => toast(clash ? `${n} changed the same lines just now. Your version was saved; theirs is in Page history.` : `Merged with ${n}'s changes.`, 4500));
-  const p = savePage(id, {content: text}, keepHistory || clash, {expect: cur.updatedAt || 0, onConflict: doc => {
-    // Someone saved first: take their version and merge again from the same starting point.
-    S.ovPages.set(id, decode('pages', doc)); KIDS = null;
-    if (tries < 3) return saveContent(id, mine, keepHistory, b.text, tries + 1);
-    toast('Could not save: this page keeps changing. Copy your text and try again.'); return null;
-  }});
-  return Promise.resolve(p).then(r => typeof r === 'string' ? r : r === false || r == null ? null : text);
+  let told = false; const tell = (c, by) => {if (told) return; told = true; nameOf(by).then(n => toast(c ? `${n || 'Someone'} changed the same words just now. Both versions are on the page; pick one.` : `Merged with ${n || 'someone'}'s changes.`, 4500))};
+  if (theirs !== b.text) tell(clash, cur.by);
+  let final = text;
+  // A merging host merges again on the server with whatever was saved after `theirs`, so no save is ever refused.
+  const opts = S.db?.merges ? {base: theirs, onSaved, onMerged: r => {final = String(r.doc?.content ?? text); if (final !== text) tell(r.clash, r.doc?.by === S.me ? null : r.doc?.by)}}
+    : {expect: cur.updatedAt || 0, onConflict: doc => {
+      // Someone saved first: take their version and merge again from the same starting point.
+      S.ovPages.set(id, decode('pages', doc)); KIDS = null;
+      if (tries < 3) return saveContent(id, mine, keepHistory, b.text, tries + 1);
+      toast('Could not save: this page keeps changing. Copy your text and try again.'); return null;
+    }};
+  const p = savePage(id, {content: text}, keepHistory || clash, opts);
+  return Promise.resolve(p).then(r => typeof r === 'string' ? r : r === false || r == null ? null : final);
 }
 function saveRow(id, patch) {
   const cur = row(id) || {};
   const props = {...(cur.props || {}), ...(patch.props || {})};
-  return write('rows', id, {db: cur.db ?? patch.db, src: cur.src ?? patch.src ?? 0, title: patch.title ?? cur.title ?? '', icon: patch.icon ?? cur.icon ?? null, props: JSON.stringify(props), deleted: patch.deleted ?? !!cur.deleted, order: cur.order ?? Date.now()});
+  // Only the fields and properties this edit touches are sent as changed: two people filling in different
+  // properties of the same row at once both keep their values.
+  const fields = Object.keys(patch).filter(k => k !== 'props'); if (!row(id)) fields.push('db', 'src', 'title', 'icon', 'deleted', 'order');
+  return write('rows', id, {db: cur.db ?? patch.db, src: cur.src ?? patch.src ?? 0, title: patch.title ?? cur.title ?? '', icon: patch.icon ?? cur.icon ?? null, props: JSON.stringify(props), deleted: patch.deleted ?? !!cur.deleted, order: cur.order ?? Date.now()}, {fields: [...new Set(fields)], props: Object.keys(patch.props || {})});
 }
 function saveDb(id, mut) {
   const m = dbMeta(id); const next = JSON.parse(JSON.stringify({title: m.title, icon: m.icon || null, parent: m.parent || null, inline: !!m.inline, sources: m.sources, deleted: !!m.deleted}));
-  mut(next);
+  const before = JSON.stringify(next); const was = JSON.parse(before); mut(next);
   const raw = S.ovDbs.get(id)?.seedRows; const sp = S.ovDbs.get(id)?.space;
-  return write('dbs', id, {...next, sources: JSON.stringify(next.sources), ...(typeof raw === 'string' ? {seedRows: raw} : {}), ...(sp ? {space: sp} : {})});
+  // Only what this change touched is sent as changed, so renaming a database and editing its views at once both stick.
+  const fields = S.ovDbs.has(id) && JSON.stringify(next) !== before ? Object.keys({...was, ...next}).filter(k => JSON.stringify(was[k]) !== JSON.stringify(next[k])) : undefined;
+  return write('dbs', id, {...next, sources: JSON.stringify(next.sources), ...(typeof raw === 'string' ? {seedRows: raw} : {}), ...(sp ? {space: sp} : {})}, fields ? {fields} : {});
 }
 async function connect() {
   let settled = false; const tm = setTimeout(() => {if (!settled) toast('Shared edits are still loading…')}, 10000);
@@ -287,7 +305,7 @@ async function connect() {
       const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs; const mine = new Set();
       db.collection(colPath(col, loc)).onSnapshot(snap => {
         let ch = false; const marks = new Set();
-        for (const d of snap.docs) {if (d.data()?.moved) {marks.add(d.id); continue} const k = col + '/' + d.id; if (LOCC.has(k) && LOCC.get(k) !== loc && PEND.has(k)) continue; LOCC.set(k, loc); /* the copy this person just moved away */ mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if (!o || o.updatedAt !== v.updatedAt) {map.set(d.id, v); ch = true}}
+        for (const d of snap.docs) {if (d.data()?.moved) {marks.add(d.id); continue} const k = col + '/' + d.id; if (LOCC.has(k) && LOCC.get(k) !== loc && PEND.has(k)) continue; LOCC.set(k, loc); /* the copy this person just moved away */ mine.add(d.id); S.loc.set(d.id, loc); const v = decode(col, d.data()); const o = map.get(d.id); if ((o?._rev || 0) > (v._rev || 0) && v._rev != null) continue; if (!o || o.updatedAt !== v.updatedAt || o._rev !== v._rev) {map.set(d.id, v); ch = true}}
         const ids = new Set(snap.docs.filter(d => !d.data()?.moved).map(d => d.id)); if (!snap.metadata?.fromCache) for (const k of [...mine]) if (!ids.has(k) && !PEND.has(col + '/' + k)) {mine.delete(k); map.delete(k); ch = true}
         if (loc === 'shared') {const H = S.hid[col]; for (const k of marks) if (!H.has(k)) {H.add(k); ch = true} for (const k of [...H]) if (!marks.has(k)) {H.delete(k); ch = true}}
         if (ch) {KIDS = null; refresh(true)}
