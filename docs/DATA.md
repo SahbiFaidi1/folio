@@ -21,6 +21,10 @@ Computed properties keep their definition in the schema: a formula is `{type: "f
 
 Changes people make are stored as documents that override the seed by id, so the seed itself is never rewritten.
 
+**Moving between shared and Private.** Moving a page moves everything inside it: sub-pages, databases, their rows and the comments on all of them. What leaves the shared space leaves a marker with no content (`{moved: true}`) behind. For imported items that marker matters: the server stops sending them in `data/pages.json` and `data/dbs.json`, other people's editors stop showing them, and exports leave them out. Moving an item back to the shared space replaces the marker.
+
+**Two people editing one page.** A page save names the version it started from (`expect`, the stored `updatedAt`). If someone saved a newer version meanwhile, the server answers 409 with it, and the editor merges line by line (`web/merge.js`): edits to different lines are combined, additions in the same place are both kept, and where both changed the same lines the saver's version is kept and the other goes into Page history.
+
 ## Backups
 
 Online: `node scripts/backup.mjs` writes a dated, checked copy of the database and the uploaded files while the server runs; `node scripts/restore.mjs <folder>` puts one back (stop the server first). The container setup does this nightly: see [DEPLOY.md](DEPLOY.md).

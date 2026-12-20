@@ -97,6 +97,9 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Members do not see other people's email addresses | `/api/users` | Pass + Unit |
 | No page, data or image served without sign-in; writes need the app header and same origin | `server/index.js` | Pass + Unit |
 | Live updates: another person's new page and comment appear without reload | `/api/events`, `web/platform.js` | Pass |
+| Moving a page between shared and Private moves its sub-pages, databases, rows and comments | `write`, `moveInside`, `moveComments` | Pass |
+| An imported page made private is no longer sent to anyone else, nor exported for them | `seedVisible` in `server/index.js`, `gather` in `server/exchange.js` | Pass + Unit |
+| Two people editing one page: different lines merged, same line kept and the other version put in history; a save on an outdated version is refused | `saveContent`, `web/merge.js`, `/api/docs` PUT `expect` | Pass + Unit |
 | Settings: rename yourself, people list, invite codes, sign out | `web/settings.js` | Pass (page loads, roles and removal over the API) |
 | Per-page sharing with selected people, guests, public links, page locks | | Missing |
 | Two people typing in the same block at once | last save wins | Missing (no merge) |

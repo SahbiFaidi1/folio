@@ -21,7 +21,7 @@ Each step is sized to be one pull request with its own tests.
 | 2 | **PDF and print export**, import of Notion's HTML export (export to Markdown/CSV/Folio format and import of Folio and Markdown/CSV zips are done: [DATA.md](DATA.md#export-and-import)) | Lets a team move in and, just as important, out |
 | 3 | **Deeper integrations**: write-back to Google Calendar, a Slack app with buttons, repeating calendar events (uploads and first integrations are done) | Needs an app registered with each service |
 | 4 | **Per-page permissions and guests** (share a page with named people; link sharing) | Extends the one access function; needs careful tests |
-| 5 | **Real-time co-editing** (per-block operations, presence, cursors) | Today two people in the same block overwrite each other |
+| 5 | **Real-time co-editing** (per-block operations, presence, cursors) | Edits to one page are merged on save today; live cursors and typing in the same line at once still need this |
 | 6 | **Computed properties, next steps**: formulas that look up rows without a relation, rollups over rollups across many rows on the server (formulas, rollups and two-way relations are done: [FORMULAS.md](FORMULAS.md)) | Large databases |
 | 7 | **More views**: chart, form (public intake), feed; drag to reorder everywhere | Builds on 6 |
 | 8 | **Notifications and inbox** (mentions, comment replies, email digests) | Needs an outbound mail setting |
@@ -35,7 +35,7 @@ Each step is sized to be one pull request with its own tests.
 
 ## Known limits today
 
-- Two people typing in the same page at once: the later save wins for that page.
+- Two people changing the same line of a page at once: the later save keeps its line and the other version goes into Page history (changes to different lines are merged).
 - The Mac app and the online workspace are separate stores.
 - Formulas are worked out in the browser, so a database of many thousands of rows with heavy formulas is slower than it should be.
 - Uploads are stored on the server's disk; there is no object-storage option yet.
