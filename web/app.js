@@ -29,6 +29,15 @@ const S = {
   hid: {pages: new Set(), rows: new Set(), dbs: new Set()}, cmLoc: new Map()
 };
 const FILE_RE = /^files\/[A-Za-z0-9_-]{22}$/;
+
+// A cover or gallery picture that fails to load (a dropped connection, a slow app window) is tried once more,
+// then hidden, so the page never shows a broken-image icon.
+document.addEventListener('error', e => {
+  const im = e.target; if (!(im instanceof HTMLImageElement) || !im.closest('.cover, .gi')) return;
+  if (im.dataset.retry) {im.style.display = 'none'; return}
+  im.dataset.retry = '1'; const s = im.getAttribute('src') || '';
+  setTimeout(() => {im.src = s + (s.includes('?') ? '&' : '?') + 'r=' + Date.now()}, 800);
+}, true);
 const colPath = (col, loc) => loc === 'mine' && S.me ? `data/users/${S.me}/lists/${col}` : loc === 'owner' ? 'owner' + col : col;
 const locOf = id => {let x = id, n = 0; while (x && n++ < 40) {if (S.loc.has(x)) return S.loc.get(x); x = parentOf(x)} return 'shared'};
 const isPrivate = id => locOf(id) !== 'shared';
