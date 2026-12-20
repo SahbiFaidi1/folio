@@ -11,6 +11,7 @@ import {safeRequest} from './net.js';
 import {toICS, parseICS, applyEvents, dateProp} from './calendar.js';
 import {makeHooks, EVENTS} from './hooks.js';
 import {GITHUB_DB, verify, toRow, rowId} from './github.js';
+import {makeLimits} from '../limits.js';
 
 const sha = s => createHash('sha256').update(s).digest('hex');
 const secret = (n = 24) => randomBytes(n).toString('base64url');
@@ -29,8 +30,7 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
   const save = (id, kind, config, by) => q('INSERT INTO integrations (id, kind, config, created, by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET config = excluded.config').run(id, kind, JSON.stringify(config), Date.now(), by || null);
   const patch = (c, extra) => {const {id, kind, created, ...config} = {...c, ...extra}; save(id, kind, config)};
   const hooks = makeHooks({list: () => all('hook'), nameOf, baseUrl, delayMs: Number(env.FOLIO_HOOK_DELAY_MS) || 20000, request});
-  const uses = new Map();
-  const limited = (key, max, windowMs) => {const now = Date.now(); const e = uses.get(key); if (!e || now - e.t > windowMs) {uses.set(key, {n: 1, t: now}); return false} return ++e.n > max};
+  const limits = makeLimits(); const limited = (key, max, windowMs) => limits.hit(key, max, windowMs);
   const needDb = id => {const d = ws.database(String(id || '')); if (!d) throw err(400, 'Choose a database.'); return d};
 
   async function syncCalendar(imp) {
@@ -160,5 +160,5 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
     throw err(404, 'Not found.');
   }
 
-  return {admin, outside, onChange: hooks.onChange, syncCalendar, workspace: ws, close() {clearInterval(timer); hooks.close()}};
+  return {admin, outside, onChange: hooks.onChange, syncCalendar, workspace: ws, close() {clearInterval(timer); limits.close(); hooks.close()}};
 }

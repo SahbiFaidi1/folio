@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
 import {openStore, access} from './store.js';
 import {makeAuth} from './auth.js';
+import {makeLimits} from './limits.js';
 import {makeAI} from './ai/index.js';
 import {makeFiles} from './files.js';
 import {makeIntegrations} from './integrations/index.js';
@@ -29,8 +30,9 @@ export function createApp(opts = {}) {
   const webDir = path.join(ROOT, 'web');
   // Workspace content to start from: your own in seed/ (never committed), else the small sample.
   const seedDir = opts.seedDir || process.env.FOLIO_SEED || (existsSync(path.join(ROOT, 'seed/data/pages.json')) ? path.join(ROOT, 'seed') : path.join(ROOT, 'sample-seed'));
-  const secure = opts.secure ?? process.env.FOLIO_SECURE === '1';
-  const trustProxy = process.env.FOLIO_TRUST_PROXY === '1';
+  const env = opts.env || process.env;
+  const secure = opts.secure ?? env.FOLIO_SECURE === '1';
+  const trustProxy = env.FOLIO_TRUST_PROXY === '1';
   const store = openStore(dataDir);
   const auth = makeAuth(store, {openSignup: process.env.FOLIO_OPEN_SIGNUP === '1'});
   const ai = makeAI({mode, getApiKey: opts.getApiKey, env: opts.env, providers: opts.aiProviders});
@@ -38,14 +40,11 @@ export function createApp(opts = {}) {
   if (mode === 'desktop' && !localToken) throw new Error('desktop mode needs a localToken');
 
   const streams = new Set();   // open live-update connections: {res, user}
-  const attempts = new Map();  // sign-in attempts per address
-  const aiUse = new Map();     // AI requests per person
-  const calUse = new Map();    // calendar reads per person
-  const uploads = new Map();   // uploads per person
-  const moves = new Map();     // exports and imports per person
+  const limits = makeLimits();  // sign-in attempts, AI requests, uploads, exports... per address or person
 
   const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => {const i = c.indexOf('='); return i < 0 ? ['', ''] : [c.slice(0, i).trim(), decodeURIComponent(c.slice(i + 1).trim())]}));
-  const ipOf = req => (trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '';
+  // Behind our own HTTPS front, the address it saw is the last one it added; earlier entries can be made up by the caller.
+  const ipOf = req => (trustProxy && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim()) || req.socket.remoteAddress || '';
   const isHttps = req => secure || (trustProxy && req.headers['x-forwarded-proto'] === 'https');
   const sessionCookie = (req, token, maxAge) => `folio_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
 
@@ -54,11 +53,7 @@ export function createApp(opts = {}) {
     if (mode === 'desktop') return c.folio_local && same(c.folio_local, localToken) ? auth.localOwner() : null;
     return auth.bySession(c.folio_session);
   }
-  function limited(map, key, max, windowMs) {
-    const now = Date.now(); const e = map.get(key);
-    if (!e || now - e.t > windowMs) {map.set(key, {n: 1, t: now}); return false}
-    return ++e.n > max;
-  }
+  const limited = (kind, key, max, windowMs) => limits.hit(kind + ':' + key, max, windowMs);
   const send = (res, status, body, headers = {}) => {const s = JSON.stringify(body); res.writeHead(status, {'Content-Type': MIME['.json'], 'Cache-Control': 'no-store', ...headers}); res.end(s)};
   async function readRaw(req, max) {
     let n = 0; const chunks = [];
@@ -82,7 +77,6 @@ export function createApp(opts = {}) {
   }
   const files = makeFiles(store, dataDir, opts.env);
   const integrations = makeIntegrations({store, seedDir, publish, nameOf: id => auth.byId(id)?.name || null, env: opts.env, request: opts.request});
-  const env = opts.env || process.env;
   const myCalendars = makeMyCalendars({store, request: (t, o = {}) => (opts.request || safeRequest)(t, {allowPrivate: env.FOLIO_ALLOW_PRIVATE_URLS === '1', ...o})});
 
   // When someone's role changes or they are removed, their open connections must not keep the old rights.
@@ -125,15 +119,18 @@ export function createApp(opts = {}) {
     if (p === '/api/me' && m === 'GET') return send(res, 200, {user, mode, name: user ? (process.env.FOLIO_NAME || 'Folio').slice(0, 40) : undefined, setup: mode === 'web' && auth.count() === 0, ai: user ? ai.status() : null});
     if (p === '/api/signup' && m === 'POST') {
       if (mode !== 'web') throw new HttpError(404, 'Not found.');
-      if (limited(attempts, ipOf(req), 10, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
-      let u; try {u = auth.signup(await readJson(req))} catch (e) {throw e.status ? e : new HttpError(400, e.message)}
+      if (limited('signin', ipOf(req), 10, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
+      let u; try {u = await auth.signup(await readJson(req))} catch (e) {throw e.status ? e : new HttpError(400, e.message)}
       return send(res, 200, {user: u}, {'Set-Cookie': sessionCookie(req, auth.newSession(u.id), 2592000)});
     }
     if (p === '/api/login' && m === 'POST') {
       if (mode !== 'web') throw new HttpError(404, 'Not found.');
-      if (limited(attempts, ipOf(req), 10, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
-      const b = await readJson(req); const u = auth.login(b.email, b.password);
-      if (!u) throw new HttpError(401, 'Wrong email or password.');
+      if (limited('signin', ipOf(req), 10, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
+      // Also per account, so guesses spread over many addresses still stop: 10 wrong passwords lock it for 15 minutes.
+      const b = await readJson(req); const acct = 'acct:' + String(b.email || '').trim().toLowerCase().slice(0, 254);
+      if (limits.full(acct, 10)) throw new HttpError(429, 'Too many wrong passwords for this account. Wait 15 minutes.');
+      const u = await auth.login(b.email, b.password);
+      if (!u) {limits.hit(acct, 10, 9e5); throw new HttpError(401, 'Wrong email or password.')}
       return send(res, 200, {user: u}, {'Set-Cookie': sessionCookie(req, auth.newSession(u.id), 2592000)});
     }
     if (p === '/api/logout' && m === 'POST') {auth.endSession(cookies(req).folio_session); return send(res, 200, {ok: true}, {'Set-Cookie': sessionCookie(req, '', 0)})}
@@ -168,14 +165,14 @@ export function createApp(opts = {}) {
     }
     // Calendars this person connected for their own Upcoming events. Nobody else can see or read them.
     if (p === '/api/calendars' && m === 'GET') return send(res, 200, {calendars: myCalendars.list(user), kinds: myCalendars.kinds()});
-    if (p === '/api/calendars' && m === 'POST') {if (limited(calUse, user.id, 120, 6e5)) throw new HttpError(429, 'Too many calendar requests. Wait a few minutes.'); return send(res, 200, await myCalendars.add(user, await readJson(req)))}
+    if (p === '/api/calendars' && m === 'POST') {if (limited('cal', user.id, 120, 6e5)) throw new HttpError(429, 'Too many calendar requests. Wait a few minutes.'); return send(res, 200, await myCalendars.add(user, await readJson(req)))}
     if (p === '/api/calendars' && m === 'DELETE') return send(res, 200, myCalendars.remove(user, url.searchParams.get('id')));
     if (p === '/api/calendars/events' && m === 'GET') {
-      if (limited(calUse, user.id, 120, 6e5)) throw new HttpError(429, 'Too many calendar requests. Wait a few minutes.');
+      if (limited('cal', user.id, 120, 6e5)) throw new HttpError(429, 'Too many calendar requests. Wait a few minutes.');
       return send(res, 200, {events: await myCalendars.events(user, url.searchParams.get('id'), url.searchParams.get('from'), url.searchParams.get('to'))});
     }
     if (p === '/api/ai' && m === 'POST') {
-      if (limited(aiUse, user.id, 40, 3e5)) throw new HttpError(429, 'Too many AI requests. Wait a few minutes.');
+      if (limited('ai', user.id, 40, 3e5)) throw new HttpError(429, 'Too many AI requests. Wait a few minutes.');
       const body = await readJson(req);
       res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'});
       const ac = new AbortController(); res.on('close', () => {if (!res.writableEnded) ac.abort()});
@@ -186,7 +183,7 @@ export function createApp(opts = {}) {
     // Uploads. The body is the file itself; a file marked private is served to its uploader only.
     if (p === '/api/files' && m === 'POST') {
       if (user.role === 'viewer') throw new HttpError(403, 'You only have view access.');
-      if (limited(uploads, user.id, 120, 6e5)) throw new HttpError(429, 'Too many uploads. Wait a few minutes.');
+      if (limited('upload', user.id, 120, 6e5)) throw new HttpError(429, 'Too many uploads. Wait a few minutes.');
       if (Number(req.headers['content-length']) > files.maxBytes) throw new HttpError(413, `The file is larger than ${files.maxBytes / 1048576} MB.`);
       const bytes = await readRaw(req, files.maxBytes);
       return send(res, 200, files.add(user, url.searchParams.get('name'), bytes, url.searchParams.get('private') === '1'));
@@ -197,7 +194,7 @@ export function createApp(opts = {}) {
     }
     // Export: everything this person may read (never anyone else's private pages). Import: a zip, added as new pages.
     if (p === '/api/export' && m === 'GET') {
-      if (limited(moves, user.id, 20, 6e5)) throw new HttpError(429, 'Too many exports. Wait a few minutes.');
+      if (limited('move', user.id, 20, 6e5)) throw new HttpError(429, 'Too many exports. Wait a few minutes.');
       const {zip} = exportZip({store, files, dataDir, seedDir, user, name: (process.env.FOLIO_NAME || 'Folio').slice(0, 40)});
       res.writeHead(200, {'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': `attachment; filename="folio-export-${new Date().toISOString().slice(0, 10)}.zip"`});
@@ -205,7 +202,7 @@ export function createApp(opts = {}) {
     }
     if (p === '/api/import' && m === 'POST') {
       if (user.role === 'viewer') throw new HttpError(403, 'You only have view access.');
-      if (limited(moves, user.id, 20, 6e5)) throw new HttpError(429, 'Too many imports. Wait a few minutes.');
+      if (limited('move', user.id, 20, 6e5)) throw new HttpError(429, 'Too many imports. Wait a few minutes.');
       const max = Math.max(1, Number(process.env.FOLIO_MAX_IMPORT_MB) || 1024) * 1048576;
       if (Number(req.headers['content-length']) > max) throw new HttpError(413, `The archive is larger than ${max / 1048576} MB.`);
       const bytes = await readRaw(req, max);
@@ -276,6 +273,6 @@ export function createApp(opts = {}) {
       send(res, e.status || 500, {error: e.status ? e.message : 'Something went wrong.'});
     }
   });
-  server.on('close', () => {integrations.close(); for (const s of streams) s.res.end(); store.close()});
+  server.on('close', () => {limits.close(); integrations.close(); for (const s of streams) s.res.end(); store.close()});
   return {server, store, auth, ai, files, integrations};
 }

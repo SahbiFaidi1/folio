@@ -11,7 +11,7 @@ const dir = mkdtempSync(path.join(os.tmpdir(), 'folio-sec-'));
 const seed = path.join(dir, 'seed'); mkdirSync(path.join(seed, 'data'), {recursive: true});
 writeFileSync(path.join(seed, 'data/pages.json'), JSON.stringify([{id: 'seedpage1', title: 'Moved away later', content: 'private plans'}, {id: 'seedpage2', title: 'Stays shared', content: ''}]));
 writeFileSync(path.join(seed, 'data/dbs.json'), JSON.stringify([{id: 'seeddb1', title: 'Dates', sources: [{name: 'Main', schema: {Name: {type: 'title'}, When: {type: 'date'}}, views: [], rows: [{id: 'seedrow1', title: 'Moved row', props: {When: {start: '2027-01-05'}}}, {id: 'seedrow2', title: 'Shared row', props: {When: {start: '2027-01-06'}}}]}]}]));
-const app = createApp({mode: 'web', dataDir: path.join(dir, 'data'), seedDir: seed, env: {FOLIO_AI: 'off'}});
+const app = createApp({mode: 'web', dataDir: path.join(dir, 'data'), seedDir: seed, env: {FOLIO_AI: 'off', FOLIO_TRUST_PROXY: '1'}});
 await new Promise(r => app.server.listen(0, '127.0.0.1', r));
 const base = 'http://127.0.0.1:' + app.server.address().port;
 test.after(() => {app.server.closeAllConnections(); app.server.close(); rmSync(dir, {recursive: true, force: true})});
@@ -74,4 +74,34 @@ test('a comment carries its real author, and only the author or the owner may ch
   assert.equal((await ana('PUT', '/api/docs', {col: 'comments', id: 'cm2', data: {moved: true, deleted: true, at: 2}})).status, 200);
   assert.equal((await ana('GET', '/api/docs?col=comments')).json.docs.find(d => d.id === 'cm2').data.text, undefined);
   assert.equal((await owner('DELETE', '/api/docs?col=comments&id=cm1')).status, 200);
+});
+
+test('wrong passwords lock the account for a while, even when they come from many addresses', async () => {
+  const from = i => ({'X-Forwarded-For': `203.0.113.${i}`});
+  const login = (password, i) => fetch(base + '/api/login', {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/json', ...from(i)}, body: JSON.stringify({email: 'V@example.test ', password})});
+  for (let i = 0; i < 10; i++) assert.equal((await login('wrong-' + i, i)).status, 401);
+  const r = await login(PW.vic, 50); assert.equal(r.status, 429, 'locked, even with the right password');
+  assert.match((await r.json()).error, /15 minutes/);
+  assert.equal((await fetch(base + '/api/login', {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/json', ...from(60)}, body: JSON.stringify({email: 'a@example.test', password: PW.ana})})).status, 200, 'other accounts are not affected');
+});
+
+test('the address used for limits is the one our HTTPS front saw, not one the caller made up', async () => {
+  // A caller can put anything first in X-Forwarded-For; the proxy adds the real address last.
+  const tries = [];
+  for (let i = 0; i < 11; i++) tries.push((await fetch(base + '/api/login', {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': `10.0.0.${i}, 198.51.100.7`}, body: JSON.stringify({email: `nobody${i}@example.test`, password: 'x'})})).status);
+  assert.equal(tries.at(-1), 429);
+});
+
+test('passwords have a sensible length, and very long ones do not slow the server down', async () => {
+  const {json} = await owner('POST', '/api/admin/invites', {role: 'member'});
+  const r = await fetch(base + '/api/signup', {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': '192.0.2.200'}, body: JSON.stringify({email: 'long@example.test', name: 'Long', password: 'x'.repeat(5000), invite: json.code})});
+  assert.equal(r.status, 400); assert.match((await r.json()).error, /at most 200/);
+});
+
+test('rate-limit counts are swept away once their window has passed', async () => {
+  const {makeLimits} = await import('../server/limits.js');
+  const l = makeLimits({sweepMs: 20});
+  for (let i = 0; i < 500; i++) l.hit('k' + i, 5, 10);
+  assert.equal(l.size(), 500); assert.equal(l.hit('a', 1, 1000), false); assert.equal(l.hit('a', 1, 1000), true); assert.ok(l.full('a', 1));
+  await new Promise(r => setTimeout(r, 80)); assert.equal(l.size(), 1); l.close();
 });
