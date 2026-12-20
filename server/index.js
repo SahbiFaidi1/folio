@@ -104,6 +104,18 @@ export function createApp(opts = {}) {
     const gone = store.movedIds('dbs'), rows = store.movedIds('rows'); if (!gone.size && !rows.size) return c.data;
     return c.data.filter(d => !gone.has(d.id)).map(d => rows.size ? {...d, sources: (d.sources || []).map(s => ({...s, rows: (s.rows || []).filter(r => !rows.has(r.id))}))} : d);
   }
+  // Shared comments: the author's name is set here, not taken from the browser. Only the author (or the owner) may
+  // change or delete a comment; anyone who can comment may resolve it, and an editor may move it along with its page.
+  function checkComment(user, id, data) {
+    const cur = store.get('comments', id); const others = cur && !cur.moved && cur.by !== user.id && user.role !== 'owner';
+    if (data === null) {if (others && !(cur.deleted && user.role !== 'viewer')) throw new HttpError(403, 'Only its author can delete a comment.'); return}
+    if (!cur || cur.moved) return {...data, by: user.role === 'owner' && data.by ? data.by : user.id, name: user.role === 'owner' && data.name ? data.name : user.name};
+    if (!others) return {...data, by: cur.by ?? data.by ?? null, name: cur.name ?? data.name};
+    if (data.moved === true && user.role !== 'viewer') return {moved: true, deleted: true, at: Date.now()};
+    const rest = o => JSON.stringify(Object.keys(o).filter(k => k !== 'resolved').sort().map(k => [k, o[k]]));
+    if (rest(cur) !== rest(data)) throw new HttpError(403, 'Only its author can change a comment.');
+    return {...cur, resolved: !!data.resolved};
+  }
   const inside = (dir, rel) => {const f = path.resolve(dir, '.' + path.posix.normalize('/' + rel)); return f === dir || f.startsWith(dir + path.sep) ? f : null};
 
   async function api(req, res, url, user) {
@@ -139,6 +151,7 @@ export function createApp(opts = {}) {
       const b = m === 'PUT' ? await readJson(req) : {col: url.searchParams.get('col'), id: url.searchParams.get('id')};
       if (!access(user, b.col).write) throw new HttpError(403, 'You only have view access.');
       if (!/^[A-Za-z0-9_-]{1,80}$/.test(b.id || '')) throw new HttpError(400, 'Bad id.');
+      if (b.col === 'comments') {const d = checkComment(user, b.id, m === 'DELETE' ? null : b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : {}); if (d) b.data = d}
       if (m === 'DELETE') {store.del(b.col, b.id); publish(b.col, b.id, null); return send(res, 200, {ok: true})}
       if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw new HttpError(400, 'Bad document.');
       // A save that names the version it builds on is refused when someone saved a newer one meanwhile.

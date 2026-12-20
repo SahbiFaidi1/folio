@@ -53,3 +53,25 @@ test('what someone moved into their private section is not readable through toke
   assert.equal((await fetch(base + '/api/v1/databases/seeddb1', {headers: {Authorization: 'Bearer ' + tok}})).status, 404);
   assert.equal((await fetch(base + feed)).status, 404);
 });
+
+test('a comment carries its real author, and only the author or the owner may change or delete it', async () => {
+  const c = {page: 'seedpage2', root: null, quote: '', text: 'Ship it', by: 'someone-else', name: 'The Owner', at: 1, resolved: false, deleted: false};
+  assert.equal((await vic('PUT', '/api/docs', {col: 'comments', id: 'cm1', data: c})).status, 200);
+  const saved = (await ana('GET', '/api/docs?col=comments')).json.docs.find(d => d.id === 'cm1').data;
+  const vicId = (await vic('GET', '/api/me')).json.user.id;
+  assert.equal(saved.by, vicId); assert.equal(saved.name, 'Vic', 'the name comes from the account, not the browser');
+  // Others may resolve it, nothing else.
+  assert.equal((await ana('PUT', '/api/docs', {col: 'comments', id: 'cm1', data: {...saved, resolved: true}})).status, 200);
+  assert.equal((await ana('PUT', '/api/docs', {col: 'comments', id: 'cm1', data: {...saved, resolved: true, text: 'Do not ship'}})).status, 403);
+  assert.equal((await ana('PUT', '/api/docs', {col: 'comments', id: 'cm1', data: {...saved, deleted: true}})).status, 403);
+  assert.equal((await ana('DELETE', '/api/docs?col=comments&id=cm1')).status, 403);
+  // The author can edit, but not hand the comment to someone else.
+  assert.equal((await vic('PUT', '/api/docs', {col: 'comments', id: 'cm1', data: {...saved, resolved: true, text: 'Ship it today', by: 'x', name: 'X'}})).status, 200);
+  const now = (await ana('GET', '/api/docs?col=comments')).json.docs.find(d => d.id === 'cm1').data;
+  assert.deepEqual([now.text, now.by, now.name, now.resolved], ['Ship it today', vicId, 'Vic', true]);
+  // An editor moving the page to their private section leaves only a marker; a viewer cannot.
+  assert.equal((await vic('PUT', '/api/docs', {col: 'comments', id: 'cm2', data: {...c, text: 'Second'}})).status, 200);
+  assert.equal((await ana('PUT', '/api/docs', {col: 'comments', id: 'cm2', data: {moved: true, deleted: true, at: 2}})).status, 200);
+  assert.equal((await ana('GET', '/api/docs?col=comments')).json.docs.find(d => d.id === 'cm2').data.text, undefined);
+  assert.equal((await owner('DELETE', '/api/docs?col=comments&id=cm1')).status, 200);
+});
