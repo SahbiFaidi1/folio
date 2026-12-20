@@ -9,7 +9,7 @@ async function call(method, url, body) {
   const r = await fetch(url, {method, headers: H, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body)});
   if (r.status === 401) {location.href = '/login.html'; throw new Error('Signed out')}
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(j.error || 'Request failed'), {status: r.status});
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Request failed'), {status: r.status, code: j.code, doc: j.doc});
   return j;
 }
 const ME = call('GET', '/api/me');
@@ -42,11 +42,13 @@ function listen() {
 }
 const split = p => {const i = p.lastIndexOf('/'); return [p.slice(0, i), p.slice(i + 1)]};
 const db = {
+  cas: true, // this host can refuse a save built on an outdated version
   collection: path => ({onSnapshot(ok, err) {listen(); const c = col(path); const cb = {ok, err}; c.cbs.add(cb); if (!c.loading) queueMicrotask(() => ok(snapshot(c))); return () => c.cbs.delete(cb)}}),
   doc: path => {
     const [cp, id] = split(path);
     return {
-      async set(data) {await call('PUT', '/api/docs', {col: cp, id, data}); const c = COLS.get(cp); if (c && !c.loading) {c.docs.set(id, data); fire(c)}},
+      // opts.expect: refuse the save if someone saved a newer version (the error has code 'conflict' and their doc).
+      async set(data, opts) {await call('PUT', '/api/docs', {col: cp, id, data, ...(opts && opts.expect != null ? {expect: opts.expect} : {})}); const c = COLS.get(cp); if (c && !c.loading) {c.docs.set(id, data); fire(c)}},
       async delete() {await call('DELETE', `/api/docs?col=${encodeURIComponent(cp)}&id=${encodeURIComponent(id)}`); const c = COLS.get(cp); if (c && !c.loading) {c.docs.delete(id); fire(c)}}
     };
   }

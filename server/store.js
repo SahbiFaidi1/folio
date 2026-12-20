@@ -26,6 +26,7 @@ export function openStore(dataDir) {
     close: () => db.close(),
     setting: (k, dflt = null) => q('SELECT v FROM settings WHERE k = ?').get(k)?.v ?? dflt,
     setSetting: (k, v) => q('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v)),
+    get: (col, id) => {const r = q('SELECT data FROM docs WHERE col = ? AND id = ?').get(col, id); return r ? JSON.parse(r.data) : null},
     // Imported items someone moved out of the shared space (they leave a marker with no content behind).
     movedIds: col => new Set(q("SELECT id FROM docs WHERE col = ? AND json_extract(data, '$.moved') = 1").all(col).map(r => r.id)),
     list: col => q('SELECT id, data FROM docs WHERE col = ?').all(col).map(r => ({id: r.id, data: JSON.parse(r.data)})),

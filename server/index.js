@@ -136,6 +136,8 @@ export function createApp(opts = {}) {
       if (!/^[A-Za-z0-9_-]{1,80}$/.test(b.id || '')) throw new HttpError(400, 'Bad id.');
       if (m === 'DELETE') {store.del(b.col, b.id); publish(b.col, b.id, null); return send(res, 200, {ok: true})}
       if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw new HttpError(400, 'Bad document.');
+      // A save that names the version it builds on is refused when someone saved a newer one meanwhile.
+      if (b.expect != null) {const cur = store.get(b.col, b.id); if (cur && !cur.moved && (cur.updatedAt || 0) !== Number(b.expect)) return send(res, 409, {error: 'Someone saved this first.', code: 'conflict', doc: cur})}
       store.put(b.col, b.id, b.data, user.id); publish(b.col, b.id, b.data); integrations.onChange(b.col, b.id, b.data, user.id); return send(res, 200, {ok: true});
     }
     if (p === '/api/events' && m === 'GET') {

@@ -1,4 +1,4 @@
-// Moving imported pages out of the shared space.
+// Moving imported pages out of the shared space, and saves that would overwrite someone else's newer version.
 // Made-up content only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +35,16 @@ test('two people sign in', async () => {
   ownerId = (await owner('POST', '/api/signup', {email: 'o@example.com', name: 'Owner', password: 'correct horse battery'})).json.user.id;
   const code = (await owner('POST', '/api/admin/invites', {role: 'member'})).json.code;
   anaId = (await ana('POST', '/api/signup', {email: 'a@example.com', name: 'Ana', password: 'correct horse battery', invite: code})).json.user.id;
+});
+
+test('a save built on an outdated version is refused and returns the newer one', async () => {
+  assert.equal((await put(owner, 'pages', 'p-plan', {title: 'Plan', content: 'v1', updatedAt: 100}, 0)).status, 200);
+  assert.equal((await put(ana, 'pages', 'p-plan', {title: 'Plan', content: 'v1 + Ana', updatedAt: 200}, 100)).status, 200);
+  const late = await put(owner, 'pages', 'p-plan', {title: 'Plan', content: 'v1 + Owner', updatedAt: 300}, 100);
+  assert.equal(late.status, 409); assert.equal(late.json.code, 'conflict'); assert.equal(late.json.doc.content, 'v1 + Ana');
+  assert.equal((await put(owner, 'pages', 'p-plan', {title: 'Plan', content: 'v1 + Ana + Owner', updatedAt: 400}, 200)).status, 200);
+  assert.equal((await put(owner, 'pages', 'p-new', {title: 'New', content: '', updatedAt: 1}, 0)).status, 200, 'a first save has nothing to clash with');
+  assert.equal((await put(owner, 'pages', 'p-plan', {title: 'Plan', content: 'no check', updatedAt: 500})).status, 200, 'saves without a version are not checked');
 });
 
 test('imported pages moved out of the shared space are no longer served to anyone else', async () => {

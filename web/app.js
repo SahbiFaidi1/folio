@@ -170,7 +170,9 @@ function renderContent(host, md) {
 const PEND = new Map();
 let QUIET = 0; // while an item moves with everything inside it, redraw once at the end
 const seedHas = (col, id) => (col === 'pages' ? S.seedPages : col === 'rows' ? S.seedRows : S.seedDbs).has(id);
-async function write(col, id, data) {
+// opts.expect: the saved version this write builds on. Where the store can check it, a write over a newer version
+// is refused and opts.onConflict(theirs) decides what to do.
+async function write(col, id, data, opts = {}) {
   const key = col + '/' + id; data = {...data, updatedAt: Date.now(), by: S.me || null};
   const map = col === 'pages' ? S.ovPages : col === 'rows' ? S.ovRows : S.ovDbs;
   map.set(id, decode(col, data)); KIDS = null; if (!QUIET) refresh();
@@ -181,8 +183,9 @@ async function write(col, id, data) {
   S.loc.set(id, want === 'mine' && !S.me ? 'owner' : want);
   const path = colPath(col, S.loc.get(id)) + '/' + id; const oldPath = was && was !== S.loc.get(id) ? colPath(col, was) + '/' + id : null;
   const prev = PEND.get(key) || Promise.resolve();
-  const p = prev.then(() => S.db.doc(path).set(data)).then(() => oldPath && leave(oldPath, was)).then(() => true)
-    .catch(e => (toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'), false));
+  const check = S.db.cas && opts.expect != null ? {expect: opts.expect} : undefined;
+  const p = prev.then(() => S.db.doc(path).set(data, check)).then(() => oldPath && leave(oldPath, was)).then(() => true)
+    .catch(e => e?.code === 'conflict' && opts.onConflict ? opts.onConflict(e.doc || {}) : (toast('Could not save: ' + (e && e.message || 'refused') + '. You may only have view access.'), false));
   PEND.set(key, p);
   // Whatever is inside goes where the item goes: sub-pages, databases, their rows and the comments on all of them.
   if (oldPath) {moveComments(id); moveInside(id)}
@@ -228,11 +231,27 @@ function decode(col, d) {
   if (col === 'dbs' && typeof d.seedRows === 'string') {const t = parseJ(d.seedRows, []); o._rows = Array.isArray(t) ? t : (t.rows || []).map((v, n) => {if (t.fmt === 2) v = [String(n), v[0], null, 0, ...v.slice(1)]; const r = {id: (t.idp || '') + v[0], title: t.titles ? t.titles[v[1]] : v[1], icon: v[2], src: v[3], db: t.db, props: {}}; t.cols.forEach((c, i) => {let x = v[4 + i]; if (t.dicts && t.dicts[c] && x != null) x = t.dicts[c][x]; if (x != null) r.props[c] = x}); return r}); for (const r of o._rows) if (r && r.id) S.seedRows.set(r.id, r)}
   return o;
 }
-function savePage(id, patch, keepHistory) {
+function savePage(id, patch, keepHistory, opts) {
   const cur = page(id) || {};
   const doc = {title: cur.title ?? '', icon: cur.icon ?? null, cover: cur.cover ?? null, parent: cur.parent ?? null, parentType: cur.parentType ?? null, content: cur.content ?? '', deleted: !!cur.deleted, prev: S.ovPages.get(id)?.prev || '[]', ...(cur.space ? {space: cur.space} : {}), ...(cur.order != null ? {order: cur.order} : {}), ...(cur.full ? {full: true} : {}), ...(cur.font ? {font: cur.font} : {}), ...(cur.small ? {small: true} : {})};
   if (keepHistory && patch.content !== undefined && patch.content !== cur.content) {const h = parseJ(doc.prev, []); h.unshift({content: cur.content || '', title: cur.title || '', at: cur.updatedAt || null, by: cur.by || null}); doc.prev = JSON.stringify(h.slice(0, 5))}
-  return write('pages', id, {...doc, ...patch});
+  return write('pages', id, {...doc, ...patch}, opts);
+}
+// Saving page text while others may be editing the same page. Your edit and theirs are merged line by line;
+// where you both changed the same lines, yours is saved and theirs goes into the page's history, so nothing is lost.
+// base: the text the editor was showing before this edit (what both sides started from).
+function saveContent(id, mine, keepHistory, base, tries = 0) {
+  const cur = page(id) || {}; const b = {text: base ?? cur.content ?? ''};
+  const theirs = cur.content || ''; let text = mine, clash = false;
+  if (theirs !== b.text) ({text, clash} = window.Merge.merge3(b.text, mine, theirs));
+  if (theirs !== b.text) nameOf(cur.by).then(n => toast(clash ? `${n} changed the same lines just now. Your version was saved; theirs is in Page history.` : `Merged with ${n}'s changes.`, 4500));
+  const p = savePage(id, {content: text}, keepHistory || clash, {expect: cur.updatedAt || 0, onConflict: doc => {
+    // Someone saved first: take their version and merge again from the same starting point.
+    S.ovPages.set(id, decode('pages', doc)); KIDS = null;
+    if (tries < 3) return saveContent(id, mine, keepHistory, b.text, tries + 1);
+    toast('Could not save: this page keeps changing. Copy your text and try again.'); return null;
+  }});
+  return Promise.resolve(p).then(r => typeof r === 'string' ? r : r === false || r == null ? null : text);
 }
 function saveRow(id, patch) {
   const cur = row(id) || {};
@@ -669,7 +688,7 @@ function newDb(parent) {
 }
 function startEdit(id) {
   if (E.id) flushSave(); E.id = null; E.el = null;
-  const p = page(id) || {}; S.editing = {id, text: p.content || ''}; hot();
+  const p = page(id) || {}; S.editing = {id, text: p.content || '', base: p.content || ''}; hot();
   const b = $('#body'); $('#kids').innerHTML = '';
   b.innerHTML = `<div class="hint" style="margin-bottom:8px">Markdown: <code>## Heading</code>, <code>- list</code>, <code>- [ ] to-do</code>, <code>**bold**</code>, <code>&lt;page url="…"&gt;Title&lt;/page&gt;</code> links a page, <code>&lt;callout icon="💡"&gt;…&lt;/callout&gt;</code>, <code>&lt;details&gt;&lt;summary&gt;Toggle&lt;/summary&gt;…&lt;/details&gt;</code>. ⌘S saves.</div>
   <div class="editor"><textarea id="ed" spellcheck="true" aria-label="Page content">${esc(S.editing.text)}</textarea><div class="pvw" id="pvw"></div></div>
@@ -679,7 +698,7 @@ function startEdit(id) {
   ed.addEventListener('input', upd); ed.addEventListener('keydown', e => {if ((e.metaKey || e.ctrlKey) && e.key === 's') {e.preventDefault(); saveEdit()}});
   renderContent(pv, ed.value); ed.focus();
 }
-function saveEdit() {const e = S.editing; if (!e) return; S.editing = null; hot(); savePage(e.id, {content: e.text}, true); toast('Saved'); render()}
+function saveEdit() {const e = S.editing; if (!e) return; S.editing = null; hot(); saveContent(e.id, e.text, true, e.base).then(t => {if (t === e.text) toast('Saved')}); render()}
 function hot() {window.claude?.hot?.snapshot?.(() => ({editing: S.editing}))}
 function pickPage(anchor, label, cb, filter) {
   openPop(anchor, `<div class="ph">${esc(label)}</div><input type="text" placeholder="Search pages" aria-label="Search pages"><div class="ol"></div>`);
@@ -1018,7 +1037,7 @@ function blockEl(b) {
 }
 function renumber() {applyToggles(); let n = [], prev = null; for (const b of E.blocks) {if (b.t === 'num') {const d = b.ind || 0; if (!prev || prev.t !== 'num' && !(prev.ind > d)) n[d] = 0; n.length = d + 1; n[d] = (n[d] || 0) + 1; const m = b.el?.querySelector('.bm.num'); if (m) m.textContent = n[d] + '.'} else if (!(b.ind > 0)) n = []; prev = b}}
 function mountEditor(host, id) {
-  const p = page(id) || {}; E.id = id; E.last = p.content || ''; E.blocks = parseBlocks(E.last); E.histAt = 0;
+  const p = page(id) || {}; E.id = id; E.last = p.content || ''; E.blocks = parseBlocks(E.last); E.histAt = 0; E.base = E.last;
   host.innerHTML = ''; const w = document.createElement('div'); w.className = 'ct edr'; host.append(w); E.el = w;
   for (const b of E.blocks) w.append(blockEl(b));
   const tail = document.createElement('div'); tail.className = 'etail'; tail.dataset.e = 'tail'; tail.title = 'Click to add a block'; w.append(tail);
@@ -1040,7 +1059,15 @@ function changed() {
 function flushSave() {
   clearTimeout(E.saveT); if (!E.id) return; const c = serialize(); if (c === E.last) {setSaving(''); return}
   const hist = Date.now() - E.histAt > 10 * 60e3; if (hist) E.histAt = Date.now();
-  E.last = c; Promise.resolve(savePage(E.id, {content: c}, hist)).then(() => setSaving('Saved'));
+  E.last = c; const id = E.id, base = E.base; E.base = c;
+  saveContent(id, c, hist, base).then(t => {
+    if (t == null) return; setSaving('Saved'); if (E.id === id) E.base = t;
+    // Others' changes were merged in: show the merged page, keeping the cursor in the same block.
+    if (t !== c && E.id === id && E.el?.isConnected) {
+      const a = document.activeElement, i = E.blocks.indexOf(bOf(a)); E.last = t; mountEditor(E.el.parentElement, id);
+      const b = E.blocks[Math.min(Math.max(i, 0), E.blocks.length - 1)]; if (i >= 0 && b && txOf(b)) setCaret(txOf(b), (txOf(b).textContent || '').length);
+    }
+  });
 }
 const setSaving = t => {const e = $('#edited'); if (e && t) e.textContent = t};
 addEventListener('pagehide', () => E.id && flushSave());
