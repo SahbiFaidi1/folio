@@ -370,6 +370,7 @@ function refresh(remote) {
   refreshT = setTimeout(() => {
     drawTree(); crumbs();
     if (S.editing) return; // never redraw under someone typing
+    if (remote && E.id) liveMerge();
     const a = document.activeElement; if (remote && a && (a.isContentEditable || /INPUT|TEXTAREA/.test(a.tagName))) {for (const m of mounted) m.body && m.draw(); return}
     if (a && a.closest && (a.closest('.edr') || a.closest('#cp'))) {for (const m of mounted) m.body && m.draw(); return}
     if ($('#pop').style.display === 'block') {for (const m of mounted) m.draw(); return}
@@ -1315,8 +1316,9 @@ function blockEl(b) {
   return el;
 }
 function renumber() {applyToggles(); let n = [], prev = null; for (const b of E.blocks) {if (b.t === 'num') {const d = b.ind || 0; if (!prev || prev.t !== 'num' && !(prev.ind > d)) n[d] = 0; n.length = d + 1; n[d] = (n[d] || 0) + 1; const m = b.el?.querySelector('.bm.num'); if (m) m.textContent = n[d] + '.'} else if (!(b.ind > 0)) n = []; prev = b}}
-function mountEditor(host, id) {
-  const p = page(id) || {}; E.id = id; E.last = p.content || ''; E.blocks = parseBlocks(E.last); E.histAt = 0; E.base = E.last;
+// text: show this instead of the stored text (a merge of yours and others' that is not saved yet).
+function mountEditor(host, id, keepHist, text) {
+  const p = page(id) || {}; E.id = id; E.last = text ?? p.content ?? ''; E.blocks = parseBlocks(E.last); if (!keepHist) E.histAt = 0; E.base = E.last; E.rev = p._rev || 0;
   host.innerHTML = ''; const w = document.createElement('div'); w.className = 'ct edr'; host.append(w); E.el = w;
   for (const b of E.blocks) w.append(blockEl(b));
   const tail = document.createElement('div'); tail.className = 'etail'; tail.dataset.e = 'tail'; tail.title = 'Click to add a block'; w.append(tail);
@@ -1338,15 +1340,40 @@ function changed() {
 function flushSave() {
   clearTimeout(E.saveT); if (!E.id) return; const c = serialize(); if (c === E.last) {setSaving(''); return}
   const hist = Date.now() - E.histAt > 10 * 60e3; if (hist) E.histAt = Date.now();
-  E.last = c; const id = E.id, base = E.base; E.base = c;
-  saveContent(id, c, hist, base).then(t => {
-    if (t == null) return; setSaving('Saved'); if (E.id === id) E.base = t;
-    // Others' changes were merged in: show the merged page, keeping the cursor in the same block.
-    if (t !== c && E.id === id && E.el?.isConnected) {
-      const a = document.activeElement, i = E.blocks.indexOf(bOf(a)); E.last = t; mountEditor(E.el.parentElement, id);
-      const b = E.blocks[Math.min(Math.max(i, 0), E.blocks.length - 1)]; if (i >= 0 && b && txOf(b)) setCaret(txOf(b), (txOf(b).textContent || '').length);
-    }
-  });
+  E.last = c; const id = E.id, base = E.base; E.base = c; E.inflight = (E.inflight || 0) + 1; let rev = 0;
+  saveContent(id, c, hist, base, 0, r => {rev = r?.rev || 0}).then(t => {
+    if (E.id !== id) return; E.inflight--;
+    if (t == null) return; setSaving('Saved'); E.base = t; if (rev > (E.rev || 0)) E.rev = rev;
+    // Others' changes were merged in: show the merged page, keeping your cursor where it was.
+    if (t !== c && E.el?.isConnected) showMerged(t, true);
+    liveMerge(); // anything others saved while this save was on its way
+  }, () => {if (E.id === id) E.inflight--});
+}
+// Someone else saved the page you have open: their changes appear in place, merged with whatever you typed
+// and have not saved yet. Your cursor stays in the block (and at the spot) where it was.
+function liveMerge() {
+  if (!E.id || !E.el?.isConnected || E.inflight > 0 || E.composing) return;
+  const p = page(E.id); if (!p || p._rev == null || p._rev <= (E.rev || 0)) return;
+  const theirs = p.content || ''; E.rev = p._rev;
+  if (theirs === E.base) return;
+  const mine = serialize(), {text} = window.Merge.merge3(E.base, mine, theirs);
+  E.base = theirs;
+  if (text !== mine) showMerged(text, false);
+  E.last = text === theirs ? text : theirs;   // what is stored; your unsaved part still gets saved
+  if (text !== theirs) changed();
+}
+function showMerged(text, saved) {
+  const a = document.activeElement, cb = bOf(a), raw = cb ? (readBlock(cb), serBlock(cb, 0)) : null;
+  const i = E.blocks.indexOf(cb), off = cb && txOf(cb) ? caretOff(txOf(cb)) : -1, top = $('#scroll')?.scrollTop;
+  const host = E.el.parentElement, id = E.id, rev = E.rev, base = E.base, inflight = E.inflight;
+  mountEditor(host, id, true, text);
+  E.rev = rev; E.base = saved ? text : base; E.last = saved ? text : E.last; E.inflight = inflight;
+  if ($('#scroll') && top != null) $('#scroll').scrollTop = top;
+  if (i < 0) return;
+  // The same block is the one with the same text nearest to where it was; else the block now at that place.
+  let best = -1, dist = 1e9; E.blocks.forEach((b, k) => {if (serBlock(b, 0) === raw && Math.abs(k - i) < dist) {best = k; dist = Math.abs(k - i)}});
+  const b = E.blocks[best >= 0 ? best : Math.min(i, E.blocks.length - 1)];
+  if (b && txOf(b)) setCaret(txOf(b), Math.min(Math.max(off, 0), (txOf(b).textContent || '').length));
 }
 const setSaving = t => {const e = $('#edited'); if (e && t) e.textContent = t};
 addEventListener('pagehide', () => E.id && flushSave());
@@ -1579,6 +1606,9 @@ function iconPickFn(anchor, cb) {
 function wireEditor() {
   const v = $('#view');
   v.addEventListener('input', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onInput(e)});
+  // While an input method is composing a character, a live merge waits (redrawing would break the composition).
+  v.addEventListener('compositionstart', () => {E.composing = true});
+  v.addEventListener('compositionend', () => {E.composing = false; liveMerge()});
   v.addEventListener('keydown', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onKey(e)});
   v.addEventListener('paste', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onPaste(e)});
   v.addEventListener('focusout', e => {const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b || b.t === 'code') return; setTimeout(() => {if (document.activeElement === tx || !b.el?.isConnected) return; readBlock(b); if (/\*|_|`|~~|\[/.test(b.text || '')) {const h = inlineHtml(b.text); if (tx.innerHTML !== h) tx.innerHTML = h} flushSave(); if (E.id && (page(E.id)?.content || '') !== E.last && !E.el?.contains(document.activeElement)) render(true)}, 150)});
