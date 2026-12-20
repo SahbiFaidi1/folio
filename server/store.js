@@ -17,6 +17,7 @@ export function openStore(dataDir) {
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, pass TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS invites (code TEXT PRIMARY KEY, role TEXT NOT NULL, created INTEGER NOT NULL, used_by TEXT);
@@ -27,7 +28,12 @@ export function openStore(dataDir) {
   const q = sql => db.prepare(sql);
   return {
     db,
-    close: () => db.close(),
+    close: () => {try {db.close()} catch {}},   // closing twice is harmless
+    // Runs fn as one transaction: all of its writes are kept, or none if it throws.
+    tx(fn) {
+      db.exec('BEGIN IMMEDIATE');
+      try {const r = fn(); db.exec('COMMIT'); return r} catch (e) {try {db.exec('ROLLBACK')} catch {} throw e}
+    },
     setting: (k, dflt = null) => q('SELECT v FROM settings WHERE k = ?').get(k)?.v ?? dflt,
     setSetting: (k, v) => q('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v)),
     get: (col, id) => {const r = q('SELECT data FROM docs WHERE col = ? AND id = ?').get(col, id); return r ? JSON.parse(r.data) : null},

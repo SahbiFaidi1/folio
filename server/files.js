@@ -3,7 +3,7 @@
 // the type is decided from the file's first bytes, never from what the browser claims; only images and fonts
 // are shown in place, everything else is always a download.
 import {randomBytes} from 'node:crypto';
-import {mkdirSync, writeFileSync, createReadStream, statSync, rmSync} from 'node:fs';
+import {mkdirSync, writeFileSync, createReadStream, statSync, rmSync, readdirSync} from 'node:fs';
 import path from 'node:path';
 
 const starts = (b, sig, at = 0) => b.length >= at + sig.length && sig.every((x, i) => b[at + i] === x);
@@ -44,6 +44,12 @@ export function makeFiles(store, dataDir, env = process.env) {
       const f = {id, name: cleanName(name), type, size: bytes.length, owner: user.id, private: isPrivate ? 1 : 0, created: Date.now()};
       q('INSERT INTO files (id, name, type, size, owner, private, created) VALUES (?, ?, ?, ?, ?, ?, ?)').run(f.id, f.name, f.type, f.size, f.owner, f.private, f.created);
       return {id, name: f.name, type, size: f.size, inline, url: 'files/' + id};
+    },
+    // Files on disk without a record (left by an import that failed halfway) are deleted once they are an hour old.
+    sweepOrphans() {
+      const known = new Set(q('SELECT id FROM files').all().map(r => r.id)); let n = 0;
+      for (const name of readdirSync(dir)) if (!known.has(name)) {try {if (Date.now() - statSync(path.join(dir, name)).mtimeMs > 36e5) {rmSync(path.join(dir, name), {force: true}); n++}} catch {}}
+      return n;
     },
     remove(f) {q('DELETE FROM files WHERE id = ?').run(f.id); rmSync(path.join(dir, f.id), {force: true})},
     serve(res, f) {

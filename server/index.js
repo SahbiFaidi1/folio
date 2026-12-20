@@ -77,7 +77,7 @@ export function createApp(opts = {}) {
     const line = `data: ${JSON.stringify({col, id, data})}\n\n`;
     for (const s of streams) if (access(s.user, col).read) s.res.write(line);
   }
-  const files = makeFiles(store, dataDir, opts.env);
+  const files = makeFiles(store, dataDir, opts.env); files.sweepOrphans();
   const integrations = makeIntegrations({store, seedDir, publish, nameOf: id => auth.byId(id)?.name || null, env: opts.env, request: opts.request});
   const myCalendars = makeMyCalendars({store, request: (t, o = {}) => (opts.request || safeRequest)(t, {allowPrivate: env.FOLIO_ALLOW_PRIVATE_URLS === '1', ...o})});
 
@@ -221,7 +221,10 @@ export function createApp(opts = {}) {
       const max = Math.max(1, Number(process.env.FOLIO_MAX_IMPORT_MB) || 1024) * 1048576;
       if (Number(req.headers['content-length']) > max) throw new HttpError(413, `The archive is larger than ${max / 1048576} MB.`);
       const bytes = await readRaw(req, max);
-      return send(res, 200, importZip({store, files, user, publish, bytes, into: url.searchParams.get('into'), limits: {maxTotal: max * 5, maxFile: Math.max(files.maxBytes, 50 * 1048576)}}));
+      // All or nothing: if the archive fails halfway, nothing of it is kept, and others are only told about what was kept.
+      const later = []; const out = store.tx(() => importZip({store, files, user, publish: (...a) => later.push(a), bytes, into: url.searchParams.get('into'), limits: {maxTotal: max * 5, maxFile: Math.max(files.maxBytes, 50 * 1048576)}}));
+      for (const a of later) publish(...a);
+      return send(res, 200, out);
     }
     // Connections to other services: the owner's to manage.
     if (p.startsWith('/api/integrations')) {
@@ -293,6 +296,14 @@ export function createApp(opts = {}) {
   });
   // A caller that sends its headers very slowly must not hold a connection open for long.
   server.headersTimeout = 20000; server.keepAliveTimeout = 65000;
+  // Stops taking requests, ends live connections, lets running requests finish (up to waitMs), then closes the database.
+  function shutdown(waitMs = 8000) {
+    return new Promise(resolve => {
+      const t = setTimeout(() => server.closeAllConnections(), waitMs); t.unref?.();
+      server.close(() => {clearTimeout(t); resolve()});
+      for (const s of streams) s.res.end(); streams.clear(); server.closeIdleConnections();
+    });
+  }
   server.on('close', () => {clearInterval(sweeper); limits.close(); integrations.close(); for (const s of streams) s.res.end(); store.close()});
-  return {server, store, auth, ai, files, integrations};
+  return {server, store, auth, ai, files, integrations, shutdown};
 }
