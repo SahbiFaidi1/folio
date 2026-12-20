@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Makes a dated copy of the whole workspace: the database (a consistent snapshot, safe while the server runs)
+// Makes a dated copy of every workspace: each database (a consistent snapshot, safe while the server runs)
 // and the uploaded files. Keeps the newest FOLIO_BACKUP_KEEP copies (default 14).
 //   node scripts/backup.mjs       data from FOLIO_DATA (default ./data), copies into FOLIO_BACKUPS (default ./backups)
 // With FOLIO_BACKUP_KEY_FILE set, each copy is one encrypted file (.fbk) and nothing readable leaves the data folder.
@@ -20,15 +20,20 @@ export function backup({dataDir = process.env.FOLIO_DATA || './data', outDir = p
   if (keyFile) {rmSync(stage, {recursive: true, force: true}); mkdirSync(stage, {recursive: true, mode: 0o700})}
   const tmp = path.join(stage, name + '.partial');
   rmSync(tmp, {recursive: true, force: true}); mkdirSync(tmp);
-  let dest, bytes, files;
-  try {
-    const db = new DatabaseSync(dbFile);
-    try {db.exec('PRAGMA busy_timeout = 10000'); db.prepare('VACUUM INTO ?').run(path.join(tmp, 'folio.db'))} finally {db.close()}
-    // Check the copy opens and is whole before it counts as a backup.
-    const check = new DatabaseSync(path.join(tmp, 'folio.db'), {readOnly: true});
+  let dest, bytes, files = 0;
+  // One workspace: its database snapshot (checked to open and be whole before it counts) and its uploads.
+  const copy = (from, to) => {
+    mkdirSync(to, {recursive: true});
+    const db = new DatabaseSync(path.join(from, 'folio.db'));
+    try {db.exec('PRAGMA busy_timeout = 10000'); db.prepare('VACUUM INTO ?').run(path.join(to, 'folio.db'))} finally {db.close()}
+    const check = new DatabaseSync(path.join(to, 'folio.db'), {readOnly: true});
     try {if (Object.values(check.prepare('PRAGMA integrity_check').get())[0] !== 'ok') throw new Error('The copied database failed its check.')} finally {check.close()}
-    if (existsSync(path.join(dataDir, 'files'))) cpSync(path.join(dataDir, 'files'), path.join(tmp, 'files'), {recursive: true});
-    files = existsSync(path.join(tmp, 'files')) ? readdirSync(path.join(tmp, 'files')).length : 0;
+    if (existsSync(path.join(from, 'files'))) {cpSync(path.join(from, 'files'), path.join(to, 'files'), {recursive: true}); files += readdirSync(path.join(to, 'files')).length}
+  };
+  try {
+    copy(dataDir, tmp);
+    const more = path.join(dataDir, 'workspaces');
+    if (existsSync(more)) for (const id of readdirSync(more)) if (/^w_[A-Za-z0-9_-]{16}$/.test(id) && existsSync(path.join(more, id, 'folio.db'))) copy(path.join(more, id), path.join(tmp, 'workspaces', id));
     if (keyFile) {
       const tar = path.join(stage, name + '.tar');
       const r = spawnSync('tar', ['-cf', tar, '-C', tmp, '.'], {encoding: 'utf8'});

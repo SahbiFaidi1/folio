@@ -6,6 +6,7 @@ import {mkdtempSync, rmSync, existsSync, readdirSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createApp} from '../server/index.js';
+import {backup} from '../scripts/backup.mjs';
 import {merge} from './cookies.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'folio-ws-'));
@@ -133,6 +134,12 @@ test('someone removed from the first workspace keeps their other workspaces', as
   assert.equal((await cara.in('main')('GET', '/api/docs?col=pages')).status, 403);
   assert.equal((await cara.in(side.id)('GET', '/api/docs?col=pages')).status, 200);
   assert.equal((await cara('GET', '/api/me')).json.ws.id, side.id);
+});
+
+test('backups include every workspace', () => {
+  const r = backup({dataDir: data, outDir: path.join(dir, 'backups')});
+  assert.ok(existsSync(path.join(r.path, 'workspaces', side.id, 'folio.db')));
+  assert.ok(readdirSync(path.join(r.path, 'workspaces')).length >= 2);
 });
 
 test('deleting a workspace needs its name, takes it away from everyone and sets its folder aside', async () => {

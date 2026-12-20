@@ -27,14 +27,14 @@ export function restore(from, {dataDir = process.env.FOLIO_DATA || './data', key
     try {if (Object.values(check.prepare('PRAGMA integrity_check').get())[0] !== 'ok') throw new Error('That backup is damaged.')} finally {check.close()}
     const aside = path.join(dataDir, 'before-restore-' + now.toISOString().replace(/[:.]/g, '-').slice(0, 19) + 'Z');
     let moved = false;
-    for (const n of ['folio.db', 'folio.db-wal', 'folio.db-shm', 'files']) if (existsSync(path.join(dataDir, n))) {mkdirSync(aside, {recursive: true}); renameSync(path.join(dataDir, n), path.join(aside, n)); moved = true}
+    for (const n of ['folio.db', 'folio.db-wal', 'folio.db-shm', 'files', 'workspaces']) if (existsSync(path.join(dataDir, n))) {mkdirSync(aside, {recursive: true}); renameSync(path.join(dataDir, n), path.join(aside, n)); moved = true}
     cpSync(path.join(from, 'folio.db'), path.join(dataDir, 'folio.db'));
-    if (existsSync(path.join(from, 'files'))) cpSync(path.join(from, 'files'), path.join(dataDir, 'files'), {recursive: true});
+    for (const n of ['files', 'workspaces']) if (existsSync(path.join(from, n))) cpSync(path.join(from, n), path.join(dataDir, n), {recursive: true});
     // Run as an administrator (as in the container), the restored files must still belong to whoever owns the data folder.
     if (process.getuid?.() === 0) {
       const {uid, gid} = statSync(dataDir);
       const own = f => {chownSync(f, uid, gid); if (statSync(f).isDirectory()) for (const n of readdirSync(f)) own(path.join(f, n))};
-      for (const n of ['folio.db', 'files']) if (existsSync(path.join(dataDir, n))) own(path.join(dataDir, n));
+      for (const n of ['folio.db', 'files', 'workspaces']) if (existsSync(path.join(dataDir, n))) own(path.join(dataDir, n));
     }
     return {aside: moved ? aside : null};
   } finally {rmSync(stage, {recursive: true, force: true})}
