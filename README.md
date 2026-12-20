@@ -140,7 +140,7 @@ docs/     spec, roadmap, function map, AI and data notes
 
 ## Status
 
-Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, two-factor sign-in, and integrations in workspaces other than the first.
+Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, and two-factor sign-in.
 
 - [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
 - [docs/COLLABORATION.md](docs/COLLABORATION.md): editing at the same time, and several workspaces

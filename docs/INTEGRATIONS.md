@@ -11,6 +11,8 @@ The owner manages connections under **Settings → Integrations**. Every connect
 | **GitHub** | GitHub → Folio | A repository's issues and pull requests as rows of a "GitHub" database, kept up to date |
 | **API token** | both | A script or tool reads shared pages and databases and adds rows and pages |
 
+**Each workspace has its own connections.** The owner of a workspace sets them up in that workspace's Settings. A calendar link, GitHub address or API token reaches only the workspace it was made in, and a Slack channel or webhook hears only that workspace's changes. Links in notifications open the page in the right workspace (set `FOLIO_URL` for links to appear).
+
 ## What "two-way" means here
 
 Calendars use the standard `.ics` format, so they work with every calendar app and need no account connection. The limits are those of the format:

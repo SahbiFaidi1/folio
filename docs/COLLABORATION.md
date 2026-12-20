@@ -32,11 +32,11 @@ Tested in [test/collab.test.mjs](../test/collab.test.mjs) (six people saving one
 - **Roles are per workspace.** The owner of one workspace has no rights in another unless invited there. Someone invited only to a second workspace is not in the first one.
 - **Private pages** are private per person inside each workspace.
 - **Leave** a workspace from Settings. The owner cannot leave; they can **delete** it (typing its name to confirm). Deleting takes it away from everyone, and the server sets its folder aside in `data/deleted-workspaces/` rather than erasing it.
-- **Connections to other services** (calendar feeds, Slack, webhooks, GitHub, API tokens) are set up in the first workspace for now.
+- **Connections to other services** (calendar feeds, Slack, webhooks, GitHub, API tokens) belong to one workspace each: its owner sets them up in its Settings, and they see and change only that workspace ([details](INTEGRATIONS.md)).
 
 Where things are stored: the first workspace in the data folder itself, as before; every other one in `data/workspaces/<id>/` with its own database and uploads. Accounts and memberships are in the first database. Backups ([scripts/backup.mjs](../scripts/backup.mjs)) copy every workspace, and a restore puts them all back.
 
-Tested in [test/workspaces.test.mjs](../test/workspaces.test.mjs): content and live updates never cross workspaces, a non-member is refused everywhere (pages, people, export, live updates), invite links, per-workspace roles, leaving, removing, deleting, backups, and the Mac app.
+Tested in [test/workspaces.test.mjs](../test/workspaces.test.mjs): content, live updates and connections (calendar feeds, GitHub, API tokens, Slack and webhooks) never cross workspaces, a non-member is refused everywhere (pages, people, export, live updates), invite links, per-workspace roles, leaving, removing, deleting, backups, and the Mac app.
 
 ## In the Mac app
 

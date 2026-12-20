@@ -75,7 +75,6 @@ The counters are swept every minute, so many callers cannot grow the server's me
 
 ## Known limits
 
-- Connections to other services work in the first workspace only.
 - No two-factor sign-in, and no password reset by email. A person who forgets their password is removed and invited again by the owner.
 - When the owner removes someone, their Private pages stay stored but nobody can open them.
 - One server process. It is built for a team, not for thousands of people at once.

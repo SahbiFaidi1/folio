@@ -116,6 +116,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Row properties, page title and text, database name and views: each saved change merged field by field | `combine` in `server/merge.js`, `saveRow`, `savePage`, `saveDb` | Unit |
 | Several workspaces: start, switch, share by invite link, join, leave, delete; roles per workspace | `server/workspaces.js`, workspace menu in `web/app.js`, `web/settings.js` | Unit + Pass |
 | Content, people, files, exports and live updates never cross workspaces | `workspaceFor` in `server/index.js` | Unit |
+| Connections per workspace: calendar feeds, GitHub and API tokens reach only their workspace; Slack and webhooks hear only its changes, with links that open it | `integrationsFor`, `integration_routes` in `server/index.js`, `routeKey` | Unit + Pass |
 | Backups and restore cover every workspace | `scripts/backup.mjs`, `scripts/restore.mjs` | Unit |
 
 ## 6b. Integrations
