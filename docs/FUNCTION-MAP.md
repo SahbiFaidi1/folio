@@ -105,6 +105,11 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | An imported page made private is no longer sent to anyone else, nor exported for them | `seedVisible` in `server/index.js`, `gather` in `server/exchange.js` | Pass + Unit |
 | Two people editing one page: different lines merged, same line kept and the other version put in history; a save on an outdated version is refused | `saveContent`, `web/merge.js`, `/api/docs` PUT `expect` | Pass + Unit |
 | Settings: rename yourself, people list, invite codes, sign out | `web/settings.js` | Pass (page loads, roles and removal over the API) |
+| Change password (signs out other devices), sign out everywhere, invite codes expire after 14 days | `server/auth.js`, `web/settings.js` | Unit |
+| Sign-in limits per address and per account; counters swept | `server/limits.js` | Unit |
+| Comment author set by the server; only the author or owner edits or deletes | `checkComment` in `server/index.js` | Unit |
+| Moved-out items left out of API tokens and calendar feeds | `server/integrations/workspace.js` | Unit |
+| All-or-nothing import, clean shutdown, notification retries | `store.tx`, `shutdown`, `hooks.js` | Unit |
 | Per-page sharing with selected people, guests, public links, page locks | | Missing |
 | Two people typing in the same block at once | last save wins | Missing (no merge) |
 

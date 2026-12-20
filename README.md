@@ -113,7 +113,7 @@ A new engine is one file with one function. The contract, a template and the thr
 - Nothing is served without sign-in.
 - An export holds the shared workspace and the exporter's own Private section, never anyone else's.
 
-The rules live in one function, `access` in [server/store.js](server/store.js), and are covered by the tests.
+The rules live in one function, `access` in [server/store.js](server/store.js), and are covered by the tests. Sign-in, limits, backups and what keeps the server running are described in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Your own content
 
@@ -139,8 +139,9 @@ docs/     spec, roadmap, function map, AI and data notes
 
 ## Status
 
-Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, file upload, and merging of simultaneous edits to the same block (the last save wins).
+Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, two-factor sign-in, and merging of simultaneous edits to the same block (the last save wins).
 
 - [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
+- [docs/SECURITY.md](docs/SECURITY.md): who can do what, sign-in, limits, and how the data is kept safe
 - [docs/ROADMAP.md](docs/ROADMAP.md): what comes next
 - [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md): how the behaviour was specified. Folio is a clean-room project: written from scratch from observed behaviour, with no code or assets from any other product.
