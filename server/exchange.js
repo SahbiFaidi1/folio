@@ -199,7 +199,8 @@ export function parseCsv(text) {
   return rows.filter(r => r.some(x => x.trim() !== ''));
 }
 const NOTION_ID = /\s+[0-9a-f]{32}$/i;
-const baseOf = n => decodeURIComponent(n.split('/').pop()).replace(/\.(md|markdown|csv|txt)$/i, '');
+const baseOf = n => n.split('/').pop().replace(/\.(md|markdown|csv|txt)$/i, '');
+const plainTitle = t => String(t || '').replace(/\[([^\]]*)\]\([^)\s]*\)/g, '$1').trim();   // a title that is a link keeps its words
 const nice = n => baseOf(n).replace(/_all$/, '').replace(NOTION_ID, '').trim() || 'Untitled';
 function isoDate(s) {
   const t = String(s).trim(); if (!t) return null;
@@ -242,92 +243,134 @@ function importMarkdown(entries, ctx) {
   let list = entries.filter(e => !/(^|\/)\./.test(e.name));
   // One wrapping folder with nothing else at the top is dropped.
   const tops = new Set(list.map(e => e.name.split('/')[0]));
-  if (tops.size === 1 && list.every(e => e.name.includes('/'))) {const t = [...tops][0] + '/'; list = list.map(e => ({...e, name: e.name.slice(t.length)}))}
+  if (tops.size === 1 && list.every(e => e.name.includes('/'))) {const t = [...tops][0] + '/'; list = list.map(e => Object.defineProperty({name: e.name.slice(t.length)}, 'data', {get: () => e.data}))}
   // Notion writes a database twice ("X.csv" and "X_all.csv"): keep the complete one.
   const names = new Set(list.map(e => e.name));
   list = list.filter(e => !(/\.csv$/i.test(e.name) && names.has(e.name.replace(/\.csv$/i, '_all.csv'))));
   const docs = list.filter(e => /\.(md|markdown|txt)$/i.test(e.name)), tables = list.filter(e => /\.csv$/i.test(e.name));
   if (!docs.length && !tables.length) fail('No Markdown (.md) or CSV files were found in the archive.');
   const byName = new Map(list.map(e => [e.name, e]));
-  const node = new Map();   // archive path -> {id, kind}
-  const folderOwner = new Map();   // folder path -> id of the page or database it belongs to
-  for (const e of [...docs, ...tables]) {
-    const id = newId(); node.set(e.name, {id, kind: /\.csv$/i.test(e.name) ? 'db' : 'page'});
-    folderOwner.set(e.name.replace(/(_all)?\.(md|markdown|txt|csv)$/i, ''), id);
+  // Every page and database is a node; a node's id can change once (a Markdown file that turns out to be a row's page).
+  const node = new Map();          // archive path -> {id, kind}
+  const folderOwner = new Map();   // folder path -> node it belongs to
+  const stemOf = n => n.replace(/(_all)?\.(md|markdown|txt|csv)$/i, '');
+  for (const e of [...tables, ...docs]) {
+    const n = {id: newId(), kind: /\.csv$/i.test(e.name) ? 'db' : 'page'}; node.set(e.name, n);
+    const stem = stemOf(e.name); folderOwner.set(stem, n);
+    // Newer Notion exports name the sub-page folder without the id the file has ("X abc…123.md" + "X/").
+    const bare = stem.replace(NOTION_ID, ''); if (bare !== stem && !folderOwner.has(bare)) folderOwner.set(bare, n);
   }
   const folderPage = new Map();   // folders without their own page get one
   const parentOf = name => {
     const dir = name.split('/').slice(0, -1).join('/'); if (!dir) return null;
-    if (folderOwner.has(dir)) return folderOwner.get(dir);
-    if (!folderPage.has(dir)) {const id = newId(); folderPage.set(dir, id); folderOwner.set(dir, id)}
+    if (!folderOwner.has(dir)) {const n = {id: newId(), kind: 'page'}; folderPage.set(dir, n); folderOwner.set(dir, n)}
     return folderOwner.get(dir);
   };
   const parents = new Map([...node.keys()].map(n => [n, parentOf(n)]));
-  const dbIds = new Set([...node.values()].filter(n => n.kind === 'db').map(n => n.id));
-  // Rows: Markdown files inside a database's folder are the pages of its rows, matched by title.
-  const rowPages = new Map();   // md path -> {dbPath}
-  const dbRows = new Map();     // db id -> Map(title -> [row ids])
   const uploaded = new Map();
-  const fileFor = (from, target, asImage) => {
+  const fileFor = from => target => {
     let t; try {t = decodeURIComponent(target.split(/[?#]/)[0])} catch {return null}
-    if (/^[a-z]+:/i.test(t)) return null;
-    const p = path.posix.normalize(path.posix.join(path.posix.dirname(from), t)); return p.startsWith('..') ? null : p;
+    if (!t || /^[a-z][a-z0-9+.-]*:/i.test(t)) return null;
+    const first = path.posix.normalize(path.posix.join(path.posix.dirname(from), t)); if (first.startsWith('..')) return null;
+    if (byName.has(first) || node.has(first)) return first;
+    for (let d = path.posix.dirname(path.posix.dirname(from)); d && d !== '.' && d !== '/'; d = path.posix.dirname(d)) {const p = path.posix.normalize(path.posix.join(d, t)); if (byName.has(p)) return p}
+    return byName.has(t) ? t : first;
   };
-  const linkTo = (from, target) => {const p = fileFor(from, target); if (!p) return null; const n = node.get(p) || node.get(p.replace(/\.csv$/i, '_all.csv')); return n || null};
-  const convert = (from, text, filePriv) => String(text).replace(/\r\n?/g, '\n')
-    .replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (m, alt, target) => {
-      const p = fileFor(from, target); const e = p && byName.get(p); if (!e) return /^https:\/\//.test(target) ? m : alt;
-      if (!uploaded.has(p)) {try {uploaded.set(p, W.upload(p.split('/').pop(), e.data, filePriv))} catch (x) {ctx.skipped.push(`${p}: ${x.message}`); return alt}}
-      return `\n<image source="files/${uploaded.get(p)}">${alt.replace(/[<>"]/g, '')}</image>\n`;
-    })
-    .replace(/\[([^\]]*)\]\(([^)\s]+)\)/g, (m, label, target) => {
-      const n = linkTo(from, target); if (n) return `<mention-${n.kind === 'db' ? 'database' : 'page'} url="https://folio.local/${n.id}">${label.replace(/[<>"]/g, '')}</mention-${n.kind === 'db' ? 'database' : 'page'}>`;
-      const p = fileFor(from, target); const e = p && byName.get(p);
-      if (e && !node.has(p)) {
-        if (!uploaded.has(p)) {try {uploaded.set(p, W.upload(p.split('/').pop(), e.data, filePriv))} catch (x) {ctx.skipped.push(`${p}: ${x.message}`); return label}}
-        return `<file source="files/${uploaded.get(p)}">${label.replace(/[<>"]/g, '')}</file>`;
-      }
-      return m;
-    });
-  // Databases first, so row pages can attach to them.
+  const up = (p, e, filePriv) => {
+    if (!uploaded.has(p)) {try {uploaded.set(p, W.upload(p.split('/').pop(), e.data, filePriv))} catch (x) {ctx.skipped.push(`${p}: ${x.message}`); uploaded.set(p, null)}}
+    return uploaded.get(p);
+  };
+  const clean = s => s.replace(/[<>"]/g, '');
+  const convert = (from, text, filePriv) => {
+    const at = fileFor(from);
+    return String(text).replace(/\r\n?/g, '\n')
+      // Notion writes callouts as <aside> with the icon on the first line; Folio's callout carries it as an attribute.
+      .replace(/<aside>\n?([\s\S]*?)<\/aside>/g, (m, body) => {
+        let lines = body.replace(/^\n+|\n+$/g, '').split('\n'); let icon = '💡';
+        const first = (lines[0] || '').match(/^(?:<img[^>]*>\s*)?(\p{Extended_Pictographic}[\uFE0F\u200D\p{Extended_Pictographic}\p{Emoji_Modifier}]*)\s*(.*)$/u);
+        if (first) {icon = first[1]; lines[0] = first[2]} else if (/^<img[^>]*>\s*$/.test(lines[0] || '')) lines[0] = '';
+        lines = lines.filter((l, i) => !(i === 0 && !l.trim())); while (lines.length && !lines[0].trim()) lines.shift();
+        return `<callout icon="${clean(icon)}">\n${lines.map(l => l ? '\t' + l : '').join('\n')}\n</callout>`;
+      })
+      // A row title that is itself a link becomes "[[Title](https://…)](Row.md)": keep the title, link to the row.
+      .replace(/\[\[([^\]]*)\]\((?:(?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+)\)\]\(/g, '[$1](')
+      // Notion cuts long names, which can leave a "(" unclosed in a link to a page: such links end at ".md)".
+      .replace(/(?<!!)\[([^\]]*)\]\(([^\s)]*\([^\s]*?\.md)\)/g, (m, label, target) => {const p = fileFor(from)(target); const n = p && node.get(p); if (!n) return m; const k = n.kind === 'db' ? 'database' : 'page'; return `<mention-${k} url="https://folio.local/${n.id}">${clean(label)}</mention-${k}>`})
+      .replace(/!\[([^\]]*)\]\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+)(?:\s+"[^"]*")?\)/g, (m, alt, target) => {
+        const p = at(target); const e = p && byName.get(p); if (!e) return /^https:\/\//.test(target) ? m : alt;
+        const id = up(p, e, filePriv); return id ? `\n<image source="files/${id}">${clean(alt)}</image>\n` : alt;
+      })
+      .replace(/\[([^\]]*)\]\(((?:[^()\s]|\((?:[^()\s]|\([^()\s]*\))*\))+)\)/g, (m, label, target) => {
+        const p = at(target); if (!p) return m;
+        const n = node.get(p) || node.get(p.replace(/\.csv$/i, '_all.csv'));
+        if (n) {const k = n.kind === 'db' ? 'database' : 'page'; return `<mention-${k} url="https://folio.local/${n.id}">${clean(label)}</mention-${k}>`}
+        const e = byName.get(p); if (!e) return label;   // a link to something not in the archive
+        const id = up(p, e, filePriv); return id ? `<file source="files/${id}">${clean(label)}</file>` : label;
+      });
+  };
+  // Databases first: their rows exist before the pages that belong to them are matched.
+  const dbRows = new Map();   // db node -> Map(title -> [row ids])
+  const anyRows = new Map();  // title -> [{id, db}] across every table
+  const laterDbs = [];
   for (const e of tables) {
     const n = node.get(e.name); const grid = parseCsv(e.data.toString('utf8')).slice(0, 50001);
-    if (!grid.length) {W.db(n.id, priv, {title: nice(e.name), parent: parents.get(e.name) || W.root(priv), sources: [{name: 'Main', schema: {Name: {type: 'title'}}, views: [{name: 'Table', type: 'table'}]}]}); continue}
-    const [header, ...body] = grid; const {schema, toProps} = inferSchema(header, body);
+    // A database's parent can be a row's page whose id is settled only in pass 1, so databases are written after it.
+    const parent = () => parents.get(e.name)?.id || W.root(priv);
+    if (!grid.length) {laterDbs.push(() => W.db(n.id, priv, {title: nice(e.name), parent: parent(), sources: [{name: 'Main', schema: {Name: {type: 'title'}}, views: [{name: 'Table', type: 'table'}]}]})); dbRows.set(n, new Map()); continue}
+    const [header, ...body] = grid; const {schema, toProps: plain} = inferSchema(header, body);
+    // A "Files & media" column holds paths to files in the archive, relative to the table: upload them and link to them.
+    // Notion writes these paths relative to the folder above the table, so each folder up to the top is tried.
+    const at = x => {let t; try {t = decodeURIComponent(x)} catch {return null} if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return null;
+      for (let d = path.posix.dirname(e.name); ; d = path.posix.dirname(d)) {const p = path.posix.normalize(path.posix.join(d === '.' ? '' : d, t)); if (!p.startsWith('..') && byName.has(p)) return p; if (d === '.' || d === '/' || !d) return null}};
+    const keys = Object.keys(schema).slice(1); const parts = v => String(v || '').split(/,\s*/).map(x => x.trim()).filter(Boolean);
+    const fileCols = keys.map((k, i) => {const vals = body.map(r => r[i + 1]).filter(v => v && v.trim()); return vals.length && vals.every(v => parts(v).every(x => byName.has(at(x)))) ? i : -1}).filter(i => i >= 0);
+    for (const i of fileCols) schema[keys[i]] = {type: 'files'};
+    const toProps = r => {const o = plain(r); for (const i of fileCols) o[keys[i]] = parts(r[i + 1]).map(x => {const p = at(x); const id = up(p, byName.get(p), priv); return id ? `[${p.split('/').pop().replace(/[\[\]]/g, '')}](files/${id})` : p.split('/').pop()}).join(', '); return o};
     const types = Object.entries(schema); const views = [{name: 'Table', type: 'table'}];
-    const g = types.find(([, s]) => s.type === 'select'); if (g) views.push({name: 'Board', type: 'board', groupBy: g[0]});
+    const g = types.find(([, s]) => s.type === 'select' || s.type === 'status'); if (g) views.push({name: 'Board', type: 'board', groupBy: g[0]});
     if (types.some(([, s]) => s.type === 'date')) views.push({name: 'Calendar', type: 'calendar'});
-    W.db(n.id, priv, {title: nice(e.name), parent: parents.get(e.name) || W.root(priv), sources: [{name: 'Main', schema, views}]});
+    laterDbs.push(() => W.db(n.id, priv, {title: nice(e.name), parent: parent(), sources: [{name: 'Main', schema, views}]}));
     const titles = new Map();
-    body.forEach((r, i) => {const id = newId(); const t = (r[0] || '').trim(); W.row(id, priv, {db: n.id, title: t, props: toProps(r), order: i}); if (!titles.has(t)) titles.set(t, []); titles.get(t).push(id)});
-    dbRows.set(n.id, titles);
+    body.forEach((r, i) => {const id = newId(); const t = plainTitle(r[0]); W.row(id, priv, {db: n.id, title: t, props: toProps(r), order: i}); if (!titles.has(t)) titles.set(t, []); titles.get(t).push(id); if (!anyRows.has(t)) anyRows.set(t, []); anyRows.get(t).push({id, db: n})});
+    dbRows.set(n, titles);
   }
-  for (const e of docs) {
-    const parent = parents.get(e.name); const n = node.get(e.name);
+  const plannedParent = new Map();
+  // Pass 1: read titles, and give each row's page the id of its row, so links to it resolve.
+  const plan = docs.map(e => {
+    const n = node.get(e.name); const parent = parents.get(e.name);
     let text = e.data.toString('utf8').replace(/^\ufeff/, ''); let title = nice(e.name);
-    const h = text.match(/^\s*#\s+(.+)\n?/); if (h) {title = h[1].trim(); text = text.slice(h[0].length)}
-    if (parent && dbIds.has(parent)) {
-      const ids = dbRows.get(parent)?.get(title) || dbRows.get(parent)?.get(nice(e.name));
-      if (ids?.length) {
-        const rowId = ids.shift();
-        text = text.replace(/^\s*(?:[^\n:]{1,60}:[^\n]*\n)+/, '');   // the property lines Notion repeats above a row's text
-        W.page(rowId, priv, {title, parent, parentType: 'database', content: convert(e.name, text, priv).trim()});
-        continue;
-      }
-      // A page inside a database folder that matches no row becomes a new row of its own.
-      W.row(n.id, priv, {db: parent, title, props: {}, order: 1e6});
-      W.page(n.id, priv, {title, parent, parentType: 'database', content: convert(e.name, text, priv).trim()});
-      continue;
+    const h = text.match(/^\s*#\s+(.+)\n?/); if (h) {title = plainTitle(h[1]); text = text.slice(h[0].length)}
+    let row = false;
+    if (parent?.kind === 'db') {
+      const t = dbRows.get(parent); const ids = t?.get(title) || t?.get(nice(e.name)) || (title === 'Untitled' ? t?.get('') : null);
+      // A linked view's folder can hold pages whose rows live in the source table elsewhere: take the one row with that title.
+      const elsewhere = !ids?.length && (anyRows.get(title) || []).filter(x => x.db !== parent && (dbRows.get(x.db)?.get(title) || []).includes(x.id));
+      if (ids?.length) {n.id = ids.shift(); row = 'match'}
+      else if (elsewhere && elsewhere.length === 1) {const x = elsewhere[0]; const l = dbRows.get(x.db).get(title); l.splice(l.indexOf(x.id), 1); n.id = x.id; row = 'match'; plannedParent.set(n, x.db)}
+      else row = 'new';
+      if (row === 'match') text = text.replace(/^\s*(?:[^\n:]{1,60}:[^\n]*\n)+/, '');   // drop the property lines Notion repeats
     }
-    W.page(n.id, priv, {title, parent: parent || W.root(priv), content: convert(e.name, text, priv).trim()});
+    return {e, n, parent: plannedParent.get(n) || parent, title, text, row};
+  });
+  for (const write of laterDbs) write();
+  // Pass 2: write.
+  for (const {e, n, parent, title, text, row} of plan) {
+    const content = convert(e.name, text, priv).trim();
+    if (row === 'new') W.row(n.id, priv, {db: parent.id, title, props: {}, order: 1e6});
+    if (row) W.page(n.id, priv, {title, parent: parent.id, parentType: 'database', content});
+    else W.page(n.id, priv, {title, parent: parent?.id || W.root(priv), content});
   }
-  for (const [dir, id] of folderPage) W.page(id, priv, {title: nice(dir), parent: parentOf(dir) || W.root(priv), content: ''});
+  for (const [dir, n] of folderPage) {
+    if (![...parents.values()].includes(n) && ![...folderPage.keys()].some(d => d.startsWith(dir + '/'))) continue;   // only assets inside: no page needed
+    W.page(n.id, priv, {title: nice(dir), parent: parentOf(dir)?.id || W.root(priv), content: ''});
+  }
   return {source: 'Markdown and CSV'};
 }
 
 export function importZip({store, files, user, publish, bytes, into, now = new Date(), limits}) {
   if (into !== 'shared' && into !== 'private') fail('Choose where the import goes: shared or private.');
   const entries = readZip(bytes, limits);
+  for (const e of entries) if (!e.tooLarge) void e.data;   // unpack and check every file before anything is written
   const isFolio = entries.some(e => /(^|\/)folio-export\.json$/.test(e.name)) && entries.some(e => /(^|\/)data\/pages\.json$/.test(e.name));
   const writer = makeWriter({store, files, user, publish, into, title: isFolio ? 'Imported from Folio' : 'Imported', now});
   const ctx = {writer, into, skipped: []};

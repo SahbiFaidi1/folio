@@ -5,6 +5,8 @@
 import {crc32, deflateRawSync, inflateRawSync} from 'node:zlib';
 
 const u16 = (b, o) => b.readUInt16LE(o), u32 = (b, o) => b.readUInt32LE(o);
+// Many tools (Notion included) write UTF-8 names without setting the flag that says so.
+const utf8OrLatin1 = b => {try {return new TextDecoder('utf-8', {fatal: true}).decode(b)} catch {return b.toString('latin1')}};
 const fail = msg => {throw Object.assign(new Error(msg), {status: 400})};
 
 // A name inside an archive: forward slashes, no leading slash, no "." or ".." parts, no drive letters.
@@ -38,7 +40,7 @@ export function writeZip(entries) {
   return Buffer.concat([...locals, cd, end]);
 }
 
-// Returns [{name, data}] for files (folders are skipped). Limits: entries, bytes per file, bytes in total.
+// Returns [{name, data}] for files (folders are skipped); data is unpacked and checked when read. Limits: entries, bytes per file, bytes in total.
 export function readZip(buf, {maxEntries = 20000, maxFile = 200 * 1048576, maxTotal = 1024 * 1048576} = {}) {
   if (!Buffer.isBuffer(buf) || buf.length < 22) fail('That is not a zip file.');
   let e = -1;
@@ -53,23 +55,27 @@ export function readZip(buf, {maxEntries = 20000, maxFile = 200 * 1048576, maxTo
     if (at + 46 > buf.length || u32(buf, at) !== 0x02014b50) fail('The zip file is damaged.');
     const flags = u16(buf, at + 8), method = u16(buf, at + 10), crc = u32(buf, at + 16), csize = u32(buf, at + 20), usize = u32(buf, at + 24);
     const nlen = u16(buf, at + 28), xlen = u16(buf, at + 30), clen = u16(buf, at + 32), lho = u32(buf, at + 42);
-    const raw = buf.subarray(at + 46, at + 46 + nlen); const name = (flags & 0x0800) ? raw.toString('utf8') : raw.toString('latin1');
+    const raw = buf.subarray(at + 46, at + 46 + nlen); const name = (flags & 0x0800) ? raw.toString('utf8') : utf8OrLatin1(raw);
     at += 46 + nlen + xlen + clen;
     if (name.endsWith('/') || name.endsWith('\\')) continue;
     if (/(^|\/)__MACOSX\//.test(name) || /(^|\/)\.DS_Store$/.test(name)) continue;
     if (flags & 0x0001) fail('Encrypted zip files are not supported.');
     const clean = cleanPath(name); if (!clean) fail('The archive contains an unsafe file name: ' + name.slice(0, 80));
-    if (usize > maxFile) fail(`${clean.slice(0, 80)} is larger than ${Math.round(maxFile / 1048576)} MB.`);
+    // A single file over the limit is listed but cannot be read, so one large video does not stop a whole import.
+    if (usize > maxFile) {const msg = `larger than ${Math.round(maxFile / 1048576)} MB`; out.push({name: clean, size: usize, tooLarge: msg, get data() {throw Object.assign(new Error(`${clean.split("/").pop().slice(0, 80)} is ${msg}.`), {status: 413})}}); continue}
     if ((total += usize) > maxTotal) fail(`The archive expands to more than ${Math.round(maxTotal / 1048576)} MB.`);
     if (lho + 30 > buf.length || u32(buf, lho) !== 0x04034b50) fail('The zip file is damaged.');
     const start = lho + 30 + u16(buf, lho + 26) + u16(buf, lho + 28); const body = buf.subarray(start, start + csize);
     if (body.length !== csize) fail('The zip file is damaged.');
-    let data;
-    if (method === 0) data = Buffer.from(body);
-    else if (method === 8) {try {data = inflateRawSync(body, {maxOutputLength: Math.max(usize, 1)})} catch {fail(`Could not unpack ${clean.slice(0, 80)}.`)}}
-    else fail(`${clean.slice(0, 80)} uses a compression method that is not supported.`);
-    if (data.length !== usize || (crc32(data) >>> 0) !== crc) fail(`${clean.slice(0, 80)} is damaged in the archive.`);
-    out.push({name: clean, data});
+    if (method !== 0 && method !== 8) fail(`${clean.slice(0, 80)} uses a compression method that is not supported.`);
+    // Unpacked when read, so a large archive is never all in memory at once. Sizes are already checked above.
+    out.push({name: clean, size: usize, get data() {
+      let data;
+      if (method === 0) data = Buffer.from(body);
+      else {try {data = inflateRawSync(body, {maxOutputLength: Math.max(usize, 1)})} catch {fail(`Could not unpack ${clean.slice(0, 80)}.`)}}
+      if (data.length !== usize || (crc32(data) >>> 0) !== crc) fail(`${clean.slice(0, 80)} is damaged in the archive.`);
+      return data;
+    }});
   }
   return out;
 }

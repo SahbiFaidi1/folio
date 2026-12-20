@@ -158,6 +158,47 @@ test('Markdown and CSV archive laid out like Notion\'s export', async () => {
   assert.equal(by('Note').data.parent, by('Loose').id, 'a folder without a page gets one');
 });
 
+test('quirks of a real Notion export: folders without ids, unflagged names, callouts, parentheses, file columns, linked views', async () => {
+  const H = ' 0123456789abcdef0123456789abcdef', h = n => ' ' + String(n).repeat(32).slice(0, 32), q = s => encodeURIComponent(s).replace(/%2F/g, '/').replace(/'/g, '%27');
+  const zip = Buffer.from(writeZip([
+    {name: `Private & Shared/Home${H}.md`, data: `# Home\n\n<aside>\n💡 Read this **first**.\n\n</aside>\n\n[Plan](${q(`Home/100% Plan${h(1)}.md`)})\n\n[Team](${q(`Home/Team${h(2)}.csv`)})\n\n![shot.png](${q('Home/(1) Notes/shot.png')})\n\n[Long](${q(`Home/Encourage (e g set-up a${h(5)}.md`)})\n`},
+    {name: `Private & Shared/Home/100% Plan${h(1)}.md`, data: '# 100% Plan\n\nGo.\n'},
+    {name: `Private & Shared/Home/Encourage (e g set-up a${h(5)}.md`, data: '# Encourage (e.g. set-up a hub)\n\nText.\n'},
+    {name: `Private & Shared/Home/(1) Notes/shot.png`, data: Buffer.from(PNG)},
+    {name: `Private & Shared/Home/Team${h(2)}_all.csv`, data: `Name,CV\nAda,${q('Team/Ada/cv.pdf')}\n` + `"[Bob](https://bob.example)",\n`},
+    {name: `Private & Shared/Home/Team/Ada${h(3)}.md`, data: '# Ada\n\nCV: cv.pdf\n\nAbout Ada.\n'},
+    {name: `Private & Shared/Home/Team/Ada/cv.pdf`, data: Buffer.from('%PDF-1.4 test')},
+    {name: `Private & Shared/Home/Team/Ada/Ada tasks${h(8)}_all.csv`, data: 'Name\nOnboard\n'},
+    {name: `Private & Shared/Home/Team View${h(4)}_all.csv`, data: 'Name\nAda\n'},
+    {name: `Private & Shared/Home/Team View/Zed${h(6)}.md`, data: '# Zed\n\nOnly in the source table.\n'},
+    {name: `Private & Shared/Home/Source${h(7)}_all.csv`, data: 'Name\nZed\n'},
+  ]));
+  // Notion leaves the UTF-8 flag off: clear it everywhere, as in a real export.
+  for (let i = zip.indexOf(Buffer.from([0x50, 0x4b])); i >= 0; i = zip.indexOf(Buffer.from([0x50, 0x4b]), i + 2)) {const sig = zip.readUInt32LE(i); if (sig === 0x04034b50) zip.writeUInt16LE(0, i + 6); if (sig === 0x02014b50) zip.writeUInt16LE(0, i + 8)}
+  const B = await start(); apps.push(B.app); const bo = B.client();
+  await bo('POST', '/api/signup', {email: 'q@example.test', name: 'Quin', password: pw()});
+  const r = await bo('POST', '/api/import?into=shared', new Uint8Array(zip));
+  assert.equal(r.status, 200, JSON.stringify(r.json)); assert.deepEqual(r.json.skipped, []);
+  const pages = await docs(bo, 'pages'); const by = t => pages.find(d => d.data.title === t);
+  const home = by('Home'), plan = by('100% Plan');
+  assert.ok(plan, 'a % in a file name is not mistaken for an escape'); assert.equal(plan.data.parent, home.id, 'the "Home/" folder belongs to "Home <id>.md"');
+  assert.ok(home.data.content.startsWith('<callout icon="💡">\n\tRead this **first**.\n</callout>'), home.data.content);
+  assert.match(home.data.content, /<image source="files\/[A-Za-z0-9_-]{22}">shot\.png<\/image>/, 'a folder named "(1) …" in a link');
+  assert.ok(home.data.content.includes(`folio.local/${by('Encourage (e.g. set-up a hub)').id}">Long<`), 'a cut-off name with an open parenthesis');
+  const dbs = await docs(bo, 'dbs'); const team = dbs.find(d => d.data.title === 'Team');
+  assert.equal(JSON.parse(team.data.sources)[0].schema.CV.type, 'files');
+  const rows = (await docs(bo, 'rows')).map(d => ({id: d.id, db: d.data.db, title: d.data.title, ...JSON.parse(d.data.props)}));
+  const ada = rows.find(x => x.title === 'Ada' && x.db === team.id);
+  assert.match(ada.CV, /^\[cv\.pdf\]\(files\/[A-Za-z0-9_-]{22}\)$/, 'file cells are relative to the folder above the table');
+  assert.equal(pages.find(d => d.id === ada.id).data.content, 'About Ada.');
+  assert.equal(dbs.find(d => d.data.title === 'Ada tasks').data.parent, ada.id, 'a database inside a row\'s page stays inside it');
+  assert.ok(rows.some(x => x.title === 'Bob'), 'a linked title stays a plain title');
+  const src = dbs.find(d => d.data.title === 'Source'); const zed = rows.find(x => x.title === 'Zed');
+  assert.equal(zed.db, src.id, 'a page filed under a linked view joins its row in the source table');
+  assert.equal(rows.filter(x => x.title === 'Zed').length, 1);
+  assert.equal(pages.find(d => d.id === zed.id).data.content, 'Only in the source table.');
+});
+
 test('zip safety: climbing names, bombs, encryption and damage are refused', () => {
   const evil = Buffer.from(writeZip([{name: 'aa/evil.txt', data: 'x'}]));
   for (let i = evil.indexOf('aa/evil'); i >= 0; i = evil.indexOf('aa/evil', i + 1)) evil.write('..', i);
@@ -165,12 +206,14 @@ test('zip safety: climbing names, bombs, encryption and damage are refused', () 
   const bomb = writeZip([{name: 'zeros.bin', data: Buffer.alloc(4 * 1048576)}]);
   assert.ok(bomb.length < 20000, 'compresses well');
   assert.throws(() => readZip(bomb, {maxTotal: 1048576}), /expands to more than/);
-  assert.throws(() => readZip(bomb, {maxFile: 1048576}), /larger than/);
+  const [big] = readZip(bomb, {maxFile: 1048576}); assert.ok(big.tooLarge); assert.throws(() => big.data, /larger than 1 MB/);
   const many = writeZip(Array.from({length: 30}, (_, i) => ({name: `f${i}.md`, data: 'x'})));
   assert.throws(() => readZip(many, {maxEntries: 10}), /more than 10 files/);
   const enc = Buffer.from(writeZip([{name: 'a.md', data: 'x'}])); const c = enc.indexOf(Buffer.from([0x50, 0x4b, 1, 2])); enc.writeUInt16LE(0x0801, c + 8);
   assert.throws(() => readZip(enc), /Encrypted/);
   const dmg = Buffer.from(writeZip([{name: 'a.md', data: 'hello world, hello world, hello world, hello world, hello world, hello!'}])); dmg[40] ^= 0xff;
-  assert.throws(() => readZip(dmg), /damaged|Could not unpack/);
+  assert.throws(() => readZip(dmg).map(e => e.data), /damaged|Could not unpack/);
+  const noFlag = Buffer.from(writeZip([{name: 'ok/’ü.md', data: 'x'}])); for (let i = noFlag.indexOf(Buffer.from([0x50, 0x4b])); i >= 0; i = noFlag.indexOf(Buffer.from([0x50, 0x4b]), i + 2)) {const sig = noFlag.readUInt32LE(i); if (sig === 0x04034b50) noFlag.writeUInt16LE(0, i + 6); if (sig === 0x02014b50) noFlag.writeUInt16LE(0, i + 8)}
+  assert.equal(readZip(noFlag)[0].name, 'ok/’ü.md', 'UTF-8 names without the flag, as Notion writes them');
   assert.deepEqual(readZip(writeZip([{name: 'ok/ü.md', data: 'ü'}])).map(e => [e.name, e.data.toString()]), [['ok/ü.md', 'ü']]);
 });

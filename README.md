@@ -78,7 +78,7 @@ All settings are environment variables. The common ones:
 | `PORT`, `HOST` | Where the server listens | `4010`, `127.0.0.1` |
 | `FOLIO_URL` | Public address, used in links sent to other services | unset |
 | `FOLIO_MAX_UPLOAD_MB` | Largest upload | `25` |
-| `FOLIO_MAX_IMPORT_MB` | Largest zip accepted by import | `200` |
+| `FOLIO_MAX_IMPORT_MB` | Largest zip accepted by import | `1024` |
 | `FOLIO_NAME` | Workspace name in the sidebar | `Folio` |
 | `FOLIO_DATA` | Folder for the database file | `./data` |
 | `FOLIO_SECURE`, `FOLIO_TRUST_PROXY` | Set both to `1` behind HTTPS | off |

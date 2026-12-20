@@ -168,7 +168,7 @@ export function createApp(opts = {}) {
     if (p === '/api/import' && m === 'POST') {
       if (user.role === 'viewer') throw new HttpError(403, 'You only have view access.');
       if (limited(moves, user.id, 20, 6e5)) throw new HttpError(429, 'Too many imports. Wait a few minutes.');
-      const max = Math.max(1, Number(process.env.FOLIO_MAX_IMPORT_MB) || 200) * 1048576;
+      const max = Math.max(1, Number(process.env.FOLIO_MAX_IMPORT_MB) || 1024) * 1048576;
       if (Number(req.headers['content-length']) > max) throw new HttpError(413, `The archive is larger than ${max / 1048576} MB.`);
       const bytes = await readRaw(req, max);
       return send(res, 200, importZip({store, files, user, publish, bytes, into: url.searchParams.get('into'), limits: {maxTotal: max * 5, maxFile: Math.max(files.maxBytes, 50 * 1048576)}}));
