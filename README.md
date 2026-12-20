@@ -14,7 +14,8 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 
 **Databases**
 - Six views: table, board, list, gallery, calendar, timeline
-- Twelve property types, sort, filter, row search
+- Fourteen property types, sort, filter, row search
+- Formulas that recalculate live, rollups (sum, average, count, date range and 18 more) and two-way relations ([formula reference](docs/FORMULAS.md))
 - Every row is also a page
 
 **Ready-made libraries** ([what is included and how to add your own](docs/LIBRARY.md))
@@ -138,7 +139,7 @@ docs/     spec, roadmap, function map, AI and data notes
 
 ## Status
 
-Working today: everything listed under Features. Not built yet: formulas and rollups, per-page sharing and public links, drag-and-drop of blocks, file upload, and merging of simultaneous edits to the same block (the last save wins).
+Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, file upload, and merging of simultaneous edits to the same block (the last save wins).
 
 - [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
 - [docs/ROADMAP.md](docs/ROADMAP.md): what comes next

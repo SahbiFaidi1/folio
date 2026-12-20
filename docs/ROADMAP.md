@@ -22,7 +22,7 @@ Each step is sized to be one pull request with its own tests.
 | 3 | **Deeper integrations**: write-back to Google Calendar, a Slack app with buttons, repeating calendar events (uploads and first integrations are done) | Needs an app registered with each service |
 | 4 | **Per-page permissions and guests** (share a page with named people; link sharing) | Extends the one access function; needs careful tests |
 | 5 | **Real-time co-editing** (per-block operations, presence, cursors) | Today two people in the same block overwrite each other |
-| 6 | **Computed properties**: formulas, rollups, real two-way relations | Needs an expression evaluator |
+| 6 | **Computed properties, next steps**: formulas that look up rows without a relation, rollups over rollups across many rows on the server (formulas, rollups and two-way relations are done: [FORMULAS.md](FORMULAS.md)) | Large databases |
 | 7 | **More views**: chart, form (public intake), feed; drag to reorder everywhere | Builds on 6 |
 | 8 | **Notifications and inbox** (mentions, comment replies, email digests) | Needs an outbound mail setting |
 | 9 | **Server-side search** with ranking; AI retrieval over it | Scales past what a browser can hold |
@@ -37,7 +37,7 @@ Each step is sized to be one pull request with its own tests.
 
 - Two people typing in the same page at once: the later save wins for that page.
 - The Mac app and the online workspace are separate stores.
-- Formulas and rollups display imported values; they are not recalculated.
+- Formulas are worked out in the browser, so a database of many thousands of rows with heavy formulas is slower than it should be.
 - Uploads are stored on the server's disk; there is no object-storage option yet.
 - The Mac app is unsigned.
 - The AI path that uses the local Claude sign-in has been exercised up to the sign-in check only; no provider has been run against a live service in this repository's tests (that needs a key); the OpenAI-compatible path is tested against a stand-in server.

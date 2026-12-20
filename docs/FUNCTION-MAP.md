@@ -64,14 +64,19 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Add a view (name, layout, group by) | `addView` | Pass (timeline was not offered; added in this session) |
 | Add a row, open a row as a page, row menu: open, duplicate, comment, delete | `newRow`, `rowMenu` | Pass |
 | Edit cells: title, text, number, select, multi-select, status, date range, person | `editProp` | Pass |
-| Checkbox, URL, email, phone, relation cells | `editProp` | Not run |
-| Add a property (12 types) | `addProp` | Pass |
+| Checkbox, URL, email, phone cells | `editProp` | Not run |
+| Relation cells, two-way relations kept in step from either side | `editProp`, `setRelation` | Pass |
+| Formulas: editor with live preview, values recalculated in every view, sort and filter by them, errors and self-reference shown in the cell | `propSettings`, `computeProp`, `web/formula.js` | Pass; Unit (parser, every function family, limits) |
+| Turn a value column into a formula, keeping its values until a formula is saved (for imported columns) | `colMenu` action `tofx` | Pass |
+| Rollups (22 calculations) | `propSettings`, `computeProp`, `Formula.rollup` | Pass; Unit |
+| Relation settings: target database, show on the related database too (fills in earlier links) | `propSettings` | Pass |
+| Add a property (14 types) | `addProp` | Pass |
 | Column menu: sort ascending / descending, filter by this property | `colMenu` | Pass |
 | Filter, search rows | `filterPop`, toolbar search | Pass |
 | Board: drag a card to another column | drag handlers | Not run |
 | Calendar: previous / next month, today | action `mon` | Not run |
 | Ready-made databases (12) with views and example rows | `dbPick`, `library.js` | Pass (content calendar created and shown on its calendar); Unit (every database's views and rows match its properties) |
-| Formulas, rollups, grouped tables, saved multi-rule filters, hide / reorder / resize columns, rename or delete a view or property | | Missing |
+| Grouped tables, saved multi-rule filters, hide / reorder / resize columns, rename or delete a view or property | | Missing |
 
 ## 5. Comments
 
