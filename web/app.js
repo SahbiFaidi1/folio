@@ -375,6 +375,74 @@ function fmt(v, s) {
   if (typeof v === 'object') return esc(JSON.stringify(v));
   return inlineMd(v);
 }
+/* ---------- formulas, rollups and relations ---------- */
+// Formulas and rollups are worked out live from the row's other values (web/formula.js).
+// A formula or rollup without a definition (imported ones keep only the value they had) shows its stored value.
+const FX = window.Formula;
+const schemaOf = r => dbMeta(r.db)?.sources?.[r.src | 0]?.schema || {};
+const propKey = (sch, name) => sch[name] ? name : Object.keys(sch).find(k => sch[k].label === name) ?? (name === 'Name' || name === 'title' ? Object.keys(sch).find(k => sch[k].type === 'title') : undefined);
+const isLive = s => (s.type === 'formula' && s.expression) || (s.type === 'rollup' && s.relation && s.fn);
+const relIds = v => (Array.isArray(v) ? v : v ? [v] : []).map(x => idOf(x) || String(x)).filter(id => isRow(id) && !row(id).deleted);
+const COMPUTING = new Set();
+// The value of one property as a formula sees it.
+function propValue(rowId, name) {
+  const r = row(rowId); if (!r) return null; const sch = schemaOf(r); const k = propKey(sch, name);
+  if (k == null) throw new FX.FormulaError(`There is no property "${name}".`);
+  const s = sch[k];
+  if (s.type === 'title') return r.title || '';
+  if (isLive(s)) {const c = computeProp(r, k, s); if (c.error) throw new FX.FormulaError(`"${label(k, s)}": ${c.error}`); return c.value}
+  if (s.type === 'relation') return relIds(r.props?.[k]).map(id => ({__page: id, title: titleOf(id)}));
+  if (s.type === 'created_time' && r.props?.[k] == null && r.createdAt) return FX.fromStored(r.createdAt, 'date');
+  return FX.fromStored(r.props?.[k], s.type);
+}
+// {value} or {error}; guards against a formula that refers to itself through other formulas.
+function computeProp(r, n, s) {
+  const key = r.id + '\u0000' + n;
+  if (COMPUTING.has(key)) return {error: 'This formula refers to itself.'};
+  COMPUTING.add(key);
+  try {
+    if (s.type === 'formula') return FX.evaluate(s.expression, {self: r.id, prop: propValue});
+    const rel = schemaOf(r)[s.relation]; if (!rel || rel.type !== 'relation') return {error: `The relation "${s.relation}" is gone.`};
+    const ids = relIds(r.props?.[s.relation]);
+    try {return {value: FX.rollup(ids.map(id => s.target ? propValue(id, s.target) : titleOf(id)), s.fn)}}
+    catch (e) {return {error: e.message}}
+  } finally {COMPUTING.delete(key)}
+}
+// What a cell shows for a formula or rollup result.
+function fmtComputed(v) {
+  if (v == null || v === '' || (Array.isArray(v) && !v.length)) return '';
+  if (typeof v === 'boolean') return v ? '☑' : '☐';
+  if (typeof v === 'number') return esc(Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, {maximumFractionDigits: 6}));
+  if (FX.isPage(v)) return kindOf(v.__page) ? `<a class="rl" data-nav="${v.__page}">${esc(titleOf(v.__page))}</a>` : '';
+  if (Array.isArray(v)) return v.every(FX.isPage) ? v.map(fmtComputed).join('') : esc(FX.text(v));
+  return esc(FX.text(v));
+}
+// HTML for any property of a row.
+function shown(r, n, s) {
+  if (isLive(s)) {const c = computeProp(r, n, s); return c.error ? `<span class="fxerr" title="${esc(c.error)}">⚠ ${esc(c.error.length > 40 ? c.error.slice(0, 40) + '…' : c.error)}</span>` : fmtComputed(c.value)}
+  return fmt(s.type === 'title' ? r.title : r.props?.[n], s);
+}
+// Plain values for sorting and filtering, so computed columns sort and filter like any other.
+function plainValue(r, n, s) {
+  if (!s) return r.props?.[n];
+  if (s.type === 'title') return r.title;
+  if (isLive(s)) {const c = computeProp(r, n, s); if (c.error) return ''; const v = c.value; return FX.isDate(v) ? v.__date : typeof v === 'number' || typeof v === 'boolean' ? v : FX.text(v)}
+  if (s.type === 'relation') return relIds(r.props?.[n]).map(titleOf).join(', ');
+  return r.props?.[n];
+}
+// Sets a relation and keeps the other side of a two-way relation in step.
+function setRelation(rowId, prop, ids) {
+  const r = row(rowId); const s = schemaOf(r)[prop]; const before = relIds(r.props?.[prop]);
+  saveRow(rowId, {props: {[prop]: ids}});
+  const back = s && s.twoWay; if (!back || !s.target || !isDb(s.target)) return;
+  for (const id of new Set([...before, ...ids])) {
+    const other = row(id); if (!other || other.db !== s.target) continue;
+    const osch = schemaOf(other); if (!osch[back] || osch[back].type !== 'relation') continue;
+    const cur = relIds(other.props?.[back]); const has = cur.includes(rowId), want = ids.includes(id);
+    if (want && !has) saveRow(id, {props: {[back]: [...cur, rowId]}});
+    if (!want && has) saveRow(id, {props: {[back]: cur.filter(x => x !== rowId)}});
+  }
+}
 function inlineMd(v) {
   const t = String(v); if (!/[<\[*_`]/.test(t)) return esc(t);
   const f = DOMPurify.sanitize(marked.parseInline(t.replace(/<br\s*\/?>/g, ' ')), {RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: ['b', 'strong', 'i', 'em', 'u', 's', 'code', 'a', 'span'], ALLOWED_ATTR: ['href']});
@@ -383,9 +451,8 @@ function inlineMd(v) {
 }
 const plainTitle = t => String(t || '').replace(/<[^>]+>/g, '').replace(/\*\*/g, '');
 function cell(r, n, s) {
-  const v = s.type === 'title' ? r.title : r.props?.[n];
   const ro = RO.has(s.type);
-  const h = fmt(v, s);
+  const h = shown(r, n, s);
   return `<div class="pv${ro ? ' ro' : ''}" ${ro ? '' : `data-a="pv" data-row="${r.id}" data-prop="${esc(n)}"`}>${h || '<span class="empty">Empty</span>'}</div>`;
 }
 
@@ -418,9 +485,9 @@ function mountDb(el, dbId, opt) {
   const draw = () => {
     const mm = dbMeta(dbId); if (!mm) return; const src = mm.sources?.[st.src] || {schema: {}}; const sch = src.schema || {}; const vv = views(); const view = vv[st.v] || vv[0];
     let rows = rowsOf(dbId, st.src);
-    if (st.f && st.f.q) {const q = st.f.q.toLowerCase(); const val = r => st.f.p === '__any' ? r.title + ' ' + JSON.stringify(r.props) : st.f.p === '__title' ? r.title : (r.props?.[st.f.p] == null ? '' : typeof r.props[st.f.p] === 'object' ? JSON.stringify(r.props[st.f.p]) : String(r.props[st.f.p])); rows = rows.filter(r => String(val(r) || '').toLowerCase().includes(q))}
+    if (st.f && st.f.q) {const q = st.f.q.toLowerCase(); const val = r => {if (st.f.p === '__any') return r.title + ' ' + JSON.stringify(r.props) + ' ' + Object.entries(sch).filter(([, s]) => isLive(s)).map(([n, s]) => plainValue(r, n, s)).join(' '); if (st.f.p === '__title') return r.title; const x = plainValue(r, st.f.p, sch[st.f.p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x)}; rows = rows.filter(r => String(val(r) || '').toLowerCase().includes(q))}
     if (st.q) {const q = st.q.toLowerCase(); rows = rows.filter(r => (r.title + ' ' + JSON.stringify(r.props)).toLowerCase().includes(q))}
-    if (st.sort) {const {p, dir} = st.sort; const key = r => {const x = p === '__title' ? r.title : r.props?.[p]; return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : x}; rows = rows.slice().sort((a, b) => {const x = key(a), y = key(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * dir})}
+    if (st.sort) {const {p, dir} = st.sort; const key = r => {const x = p === '__title' ? r.title : plainValue(r, p, sch[p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : x}; rows = rows.slice().sort((a, b) => {const x = key(a), y = key(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * dir})}
     const total = src.total && src.total > (S.seedDbs.get(dbId)?.sources?.[st.src]?.rows?.length || 0) ? ` · snapshot holds ${S.seedDbs.get(dbId).sources[st.src].rows.length} of ${src.total} rows from the import` : '';
     const type = view.type || 'table';
     if (type === 'board') body.innerHTML = boardHtml(dbId, rows, sch, view);
@@ -444,7 +511,7 @@ function tableHtml(dbId, rows, sch) {
   }</tbody></table></div><button class="addrow" data-a="addrow" data-db="${dbId}">＋ New row</button>`;
 }
 const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
-const cardProps = (r, sch, skip) => Object.entries(sch).filter(([n, s]) => s.type !== 'title' && !s.hidden && n !== skip && r.props?.[n] != null && r.props[n] !== '' && !(Array.isArray(r.props[n]) && !r.props[n].length)).slice(0, 4).map(([n, s]) => `<div class="cp">${fmt(r.props[n], s)}</div>`).join('');
+const cardProps = (r, sch, skip) => Object.entries(sch).filter(([n, s]) => s.type !== 'title' && !s.hidden && n !== skip).map(([n, s]) => shown(r, n, s)).filter(Boolean).slice(0, 4).map(h => `<div class="cp">${h}</div>`).join('');
 function boardHtml(dbId, rows, sch, view) {
   const g = groupProp(sch, view); if (!g) return '<p class="hint">Add a select or status property to group this board.</p>' + tableHtml(dbId, rows, sch);
   const s = sch[g]; const names = (s.options || []).map(o => o.name); for (const r of rows) {const v = r.props?.[g]; if (v && !names.includes(v)) names.push(v)}
@@ -527,7 +594,7 @@ function editProp(anchor, rowId, prop) {
     };
     openPop(anchor, `<input type="text" placeholder="Search rows" aria-label="Search rows"><div class="ol"></div>`);
     const inp = pop.querySelector('input'); draw(); inp.oninput = () => draw(inp.value);
-    pop.querySelector('.ol').onclick = e => {const b = e.target.closest('.opt'); if (!b) return; if (b.dataset.rm) sel = sel.filter(x => x !== b.dataset.rm); if (b.dataset.add) sel = [...sel, b.dataset.add]; set(sel); draw(inp.value)};
+    pop.querySelector('.ol').onclick = e => {const b = e.target.closest('.opt'); if (!b) return; if (b.dataset.rm) sel = sel.filter(x => x !== b.dataset.rm); if (b.dataset.add) sel = [...sel, b.dataset.add]; setRelation(rowId, prop, sel); draw(inp.value)};
     return;
   }
   if (t === 'date') {
@@ -676,8 +743,8 @@ function history(anchor, id) {
 }
 function addProp(anchor, dbId) {
   const st = vsOf(dbId);
-  openPop(anchor, `<div class="ph">New property</div><input type="text" id="np" placeholder="Name" aria-label="Property name"><select id="nt" aria-label="Type" style="margin-top:6px">${['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'checkbox', 'url', 'email', 'phone_number', 'relation'].map(t => `<option>${t}</option>`).join('')}</select><button class="btn pri" id="nok" style="margin-top:8px;width:100%">Add</button>`);
-  pop.querySelector('#nok').onclick = () => {const n = pop.querySelector('#np').value.trim(), t = pop.querySelector('#nt').value; if (!n) return; saveDb(dbId, x => {x.sources[st.src].schema[n] = {type: t, options: /select|status/.test(t) ? [] : undefined}}); closePop()};
+  openPop(anchor, `<div class="ph">New property</div><input type="text" id="np" placeholder="Name" aria-label="Property name"><select id="nt" aria-label="Type" style="margin-top:6px">${['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'checkbox', 'url', 'email', 'phone_number', 'relation', 'formula', 'rollup'].map(t => `<option>${t}</option>`).join('')}</select><button class="btn pri" id="nok" style="margin-top:8px;width:100%">Add</button>`);
+  pop.querySelector('#nok').onclick = () => {const n = pop.querySelector('#np').value.trim(), t = pop.querySelector('#nt').value; if (!n) return; if (dbMeta(dbId).sources[st.src].schema[n]) {toast('A property with that name already exists'); return} saveDb(dbId, x => {x.sources[st.src].schema[n] = {type: t, options: /select|status/.test(t) ? [] : undefined, target: t === 'relation' ? dbId : undefined}}); closePop(); if (/^(formula|rollup|relation)$/.test(t)) setTimeout(() => propSettings([...document.querySelectorAll(`th[data-db="${dbId}"]`)].find(th => th.dataset.p === n) || (anchor.isConnected ? anchor : document.querySelector(`.dbw [data-db="${dbId}"]`) || anchor), dbId, n), 60)};
 }
 function addView(anchor, dbId) {
   const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema;
@@ -1284,12 +1351,75 @@ function updCmBtn() {const b = $('#bCm'); if (!b) return; const ok = S.cur && ki
 
 /* ---------- database menus ---------- */
 const label = (n, s) => (s && s.label) || n;
+// Settings for a formula, rollup or relation property.
+const allDbs = () => allIds().filter(id => isDb(id) && !dbMeta(id).deleted && !gone(id));
+const schemaUnion = dbId => Object.assign({}, ...(dbMeta(dbId)?.sources || []).map(x => x.schema || {}));
+function propSettings(anchor, dbId, key) {
+  const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const s = sch[key]; if (!s) return;
+  const save = mut => saveDb(dbId, x => mut(x.sources[st.src].schema[key], x.sources[st.src].schema));
+  if (s.type === 'formula') {
+    const sample = rowsOf(dbId, st.src)[0];
+    const others = Object.entries(sch).filter(([n, x]) => n !== key && !x.hidden);
+    openPop(anchor, `<div class="ph">Formula for ${esc(label(key, s))}</div><textarea id="fx" class="fxin" rows="4" spellcheck="false" aria-label="Formula">${esc(s.expression || '')}</textarea>
+      <div id="fxout" class="fxout"></div><div class="ph">Properties</div><div class="fxchips">${others.map(([n, x]) => `<button class="tag" data-ins="${esc(label(n, x))}">${esc(label(n, x))}</button>`).join('')}</div>
+      <div class="hint">Examples: <code>prop("Price") * prop("Qty")</code> · <code>dateBetween(prop("Due"), now(), "days")</code> · <code>if(prop("Done"), "✓", "")</code></div>
+      <details class="hint"><summary>Functions</summary>${FX.FUNCTIONS.map(f => `<code>${f}</code>`).join(' ')}</details>
+      <button class="btn pri" id="fxok" style="margin-top:8px;width:100%">Save</button>`);
+    const ta = pop.querySelector('#fx'), out = pop.querySelector('#fxout');
+    const preview = () => {
+      const src = ta.value.trim(); if (!src) {out.textContent = ''; return}
+      const c = FX.compile(src); if (!c.ok) {out.innerHTML = `<span class="fxerr">⚠ ${esc(c.error)}</span>`; return}
+      if (!sample) {out.textContent = 'Looks right. Add a row to see a result.'; return}
+      const r = FX.evaluate(src, {self: sample.id, prop: propValue});
+      out.innerHTML = r.error ? `<span class="fxerr">⚠ ${esc(r.error)}</span>` : `For “${esc(sample.title || 'Untitled')}”: <b>${fmtComputed(r.value) || '<span class="empty">Empty</span>'}</b>`;
+    };
+    ta.oninput = preview; preview();
+    pop.querySelector('.fxchips').onclick = e => {const b = e.target.closest('[data-ins]'); if (!b) return; const t = `prop("${b.dataset.ins.replace(/"/g, '\\"')}")`; const a = ta.selectionStart, z = ta.selectionEnd; ta.value = ta.value.slice(0, a) + t + ta.value.slice(z); ta.focus(); ta.selectionStart = ta.selectionEnd = a + t.length; preview()};
+    pop.querySelector('#fxok').onclick = () => {const v = ta.value.trim(); if (v && !FX.compile(v).ok) {preview(); return} save(p => {p.expression = v || undefined}); closePop(); redrawDb(dbId)};
+    ta.onkeydown = e => {if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) pop.querySelector('#fxok').click()};
+    return;
+  }
+  if (s.type === 'rollup') {
+    const rels = Object.entries(sch).filter(([, x]) => x.type === 'relation' && !x.hidden);
+    if (!rels.length) {openPop(anchor, '<p class="hint">Add a relation property first: a rollup sums up values from related rows.</p>'); return}
+    openPop(anchor, `<div class="ph">Relation</div><select id="rr" aria-label="Relation">${rels.map(([n, x]) => `<option value="${esc(n)}"${s.relation === n ? ' selected' : ''}>${esc(label(n, x))}</option>`).join('')}</select>
+      <div class="ph">Property</div><select id="rp" aria-label="Property"></select><div class="ph">Calculate</div><select id="rf" aria-label="Calculation">${Object.entries(FX.ROLLUPS).map(([k, v]) => `<option value="${k}"${(s.fn || 'show_original') === k ? ' selected' : ''}>${v}</option>`).join('')}</select>
+      <button class="btn pri" id="rok" style="margin-top:8px;width:100%">Save</button>`);
+    const rr = pop.querySelector('#rr'), rp = pop.querySelector('#rp');
+    const fill = () => {const t = sch[rr.value]?.target; const ts = t && isDb(t) ? schemaUnion(t) : {}; rp.innerHTML = Object.entries(ts).filter(([, x]) => !x.hidden).map(([n, x]) => `<option value="${esc(x.type === 'title' ? '' : n)}"${(s.target || '') === (x.type === 'title' ? '' : n) ? ' selected' : ''}>${esc(x.type === 'title' ? 'Title' : label(n, x))}</option>`).join('') || '<option value="">Title</option>'};
+    rr.onchange = fill; fill();
+    pop.querySelector('#rok').onclick = () => {save(p => {p.relation = rr.value; p.target = rp.value || undefined; p.fn = pop.querySelector('#rf').value}); closePop(); redrawDb(dbId)};
+    return;
+  }
+  if (s.type === 'relation') {
+    const dbs = allDbs().sort((a, b) => titleOf(a).localeCompare(titleOf(b)));
+    const tgt = s.target && isDb(s.target) ? s.target : dbId;
+    openPop(anchor, `<div class="ph">Related to</div><select id="rt" aria-label="Database">${dbs.map(id => `<option value="${id}"${id === tgt ? ' selected' : ''}>${esc(titleOf(id))}${id === dbId ? ' (this database)' : ''}</option>`).join('')}</select>
+      <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="r2"${s.twoWay ? ' checked' : ''}> Show on the related database too</label>
+      <input type="text" id="r2n" placeholder="Name there" aria-label="Name on the related database" value="${esc(s.twoWay || dbMeta(dbId).title || 'Related')}">
+      <button class="btn pri" id="rok" style="margin-top:8px;width:100%">Save</button>`);
+    pop.querySelector('#rok').onclick = () => {
+      const target = pop.querySelector('#rt').value, two = pop.querySelector('#r2').checked; let back = pop.querySelector('#r2n').value.trim() || 'Related';
+      if (two && !(target === dbId && back === key)) {
+        const tsch = dbMeta(target).sources[0].schema; if (!s.twoWay || s.target !== target) while (tsch[back] && !(tsch[back].type === 'relation' && tsch[back].target === dbId)) back += ' 2';
+        const links = rowsOf(dbId, st.src).flatMap(r => relIds(r.props?.[key]).map(id => [id, r.id]));
+        if (target === dbId) save((p, all) => {p.target = target; p.twoWay = back; all[back] = {...(all[back] || {}), type: 'relation', target: dbId, twoWay: key}});
+        else {save(p => {p.target = target; p.twoWay = back}); saveDb(target, x => {x.sources[0].schema[back] = {...(x.sources[0].schema[back] || {}), type: 'relation', target: dbId, twoWay: key}})}
+        // Fill in the other side for links made before this was two-way.
+        const by = new Map(); for (const [id, from] of links) by.set(id, [...(by.get(id) || []), from]);
+        for (const [id, from] of by) {const o = row(id); if (o && o.db === target) {const cur = relIds(o.props?.[back]); const add = from.filter(x => !cur.includes(x)); if (add.length) saveRow(id, {props: {[back]: [...cur, ...add]}})}}
+      } else save(p => {p.target = target; delete p.twoWay});
+      closePop(); redrawDb(dbId); if (target !== dbId) redrawDb(target);
+    };
+  }
+}
 function colMenu(anchor, dbId, p) {
   const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const isT = p === '__title'; const key = isT ? Object.keys(sch).find(k => sch[k].type === 'title') : p; const s = sch[key] || {type: 'title'};
-  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${isT ? '' : '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
+  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${({formula: '<button class="opt" data-x="cfg">ƒ Edit formula</button>', rollup: '<button class="opt" data-x="cfg">⚙ Edit rollup</button>', relation: '<button class="opt" data-x="cfg">⚙ Relation settings</button>'})[s.type] || ''}${isT ? '' : '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
   const inp = pop.querySelector('#cn'); const rename = () => {const v = inp.value.trim(); if (v && key && v !== label(key, s)) saveDb(dbId, x => {x.sources[st.src].schema[key].label = v})};
   inp.onkeydown = e => {if (e.key === 'Enter') {rename(); closePop()}}; pop.onclose = rename;
   pop.onclick = e => {const o = e.target.closest('[data-x]'); if (!o) return; const x = o.dataset.x; pop.onclick = null; closePop();
+    if (x === 'cfg') {propSettings(anchor, dbId, key); return}
     if (x === 'asc' || x === 'desc') st.sort = {p, dir: x === 'asc' ? 1 : -1}; if (x === 'nosort') st.sort = null;
     if (x === 'filter') {st.f = {p, q: ''}; LS.set('vs', S.vs); redrawDb(dbId); setTimeout(() => filterPop(document.querySelector(`.dbw [data-a=filter][data-db="${dbId}"]`) || anchor, dbId), 50); return}
     if (x === 'hide') {if (confirm(`Delete the property "${label(key, s)}" from this database? Its values stay in the data and can be restored later.`)) saveDb(dbId, d => {d.sources[st.src].schema[key].hidden = true})}
