@@ -133,3 +133,21 @@ test('expired sessions and invite codes nobody used in time are removed and refu
   assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE token = 'old'").get().n, 0);
   assert.ok((await owner('GET', '/api/admin/invites')).json.invites.every(i => i.expires > Date.now()));
 });
+
+test('protective headers, private data folder, malformed addresses, and a cap on open live connections', async () => {
+  const r = await fetch(base + '/login.html');
+  for (const h of ['content-security-policy', 'x-content-type-options', 'cross-origin-opener-policy', 'permissions-policy', 'referrer-policy']) assert.ok(r.headers.get(h), h);
+  assert.equal(r.headers.get('strict-transport-security'), null, 'no HSTS over plain http');
+  const viaProxy = await fetch(base + '/login.html', {headers: {'X-Forwarded-Proto': 'https'}});
+  assert.match(viaProxy.headers.get('strict-transport-security') || '', /max-age=/);
+  assert.equal((await fetch(base + '/%E0%A4%A')).status, 400);
+  if (process.platform !== 'win32') {
+    const {statSync} = await import('node:fs');
+    assert.equal(statSync(path.join(dir, 'data')).mode & 0o077, 0, 'data folder is private to its owner');
+    assert.equal(statSync(path.join(dir, 'data/folio.db')).mode & 0o077, 0, 'database file is private to its owner');
+  }
+  const acs = [], codes = [];
+  for (let i = 0; i < 13; i++) {const ac = new AbortController(); acs.push(ac); const res = await fetch(base + '/api/events', {headers: {Cookie: vic.cookie()}, signal: ac.signal}); codes.push(res.status); if (res.status !== 200) await res.body?.cancel()}
+  assert.deepEqual([codes.slice(0, 12).every(c => c === 200), codes[12]], [true, 429]);
+  for (const ac of acs) ac.abort();
+});

@@ -19,6 +19,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2'};
 const PUBLIC = new Set(['/login.html', '/login.js', '/ui.css', '/favicon.svg']);
 const MAX_BODY = 8 * 1024 * 1024;
+const MAX_STREAMS_PER_PERSON = 12, MAX_STREAMS = 2000;   // open live-update connections (tabs), so nobody can exhaust the server
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' https:; frame-src https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 class HttpError extends Error {constructor(status, message) {super(message); this.status = status}}
@@ -168,6 +169,8 @@ export function createApp(opts = {}) {
       store.put(b.col, b.id, b.data, user.id); publish(b.col, b.id, b.data); integrations.onChange(b.col, b.id, b.data, user.id); return send(res, 200, {ok: true});
     }
     if (p === '/api/events' && m === 'GET') {
+      let mine = 0; for (const x of streams) if (x.user.id === user.id) mine++;
+      if (mine >= MAX_STREAMS_PER_PERSON || streams.size >= MAX_STREAMS) throw new HttpError(429, 'Too many open tabs. Close some and reload.');
       res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'});
       res.write('retry: 2000\n\n');
       const s = {res, user}; streams.add(s);
@@ -240,8 +243,11 @@ export function createApp(opts = {}) {
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin'); res.setHeader('Content-Security-Policy', CSP);
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin'); res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     try {
-      const url = new URL(req.url, 'http://x'); const p = decodeURIComponent(url.pathname);
+      const url = new URL(req.url, 'http://x'); let p; try {p = decodeURIComponent(url.pathname)} catch {throw new HttpError(400, 'Bad address.')}
       // The desktop app answers only requests addressed to this machine (blocks DNS-rebinding tricks).
       if (mode === 'desktop' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) throw new HttpError(403, 'Refused.');
       // For monitoring: says only whether the server and its database answer.
@@ -285,6 +291,8 @@ export function createApp(opts = {}) {
       send(res, e.status || 500, {error: e.status ? e.message : 'Something went wrong.'});
     }
   });
+  // A caller that sends its headers very slowly must not hold a connection open for long.
+  server.headersTimeout = 20000; server.keepAliveTimeout = 65000;
   server.on('close', () => {clearInterval(sweeper); limits.close(); integrations.close(); for (const s of streams) s.res.end(); store.close()});
   return {server, store, auth, ai, files, integrations};
 }

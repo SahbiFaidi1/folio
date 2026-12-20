@@ -4,14 +4,17 @@
 //   data/users/<userId>/lists/<collection>            private to that one person
 //   owner<collection>                                 private to the workspace owner
 import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync} from 'node:fs';
+import {mkdirSync, chmodSync, existsSync} from 'node:fs';
 import path from 'node:path';
 
 const COLS = new Set(['pages', 'rows', 'dbs', 'comments', 'library']);
 
 export function openStore(dataDir) {
-  mkdirSync(dataDir, {recursive: true});
-  const db = new DatabaseSync(path.join(dataDir, 'folio.db'));
+  // The data folder and database are readable by the account running Folio only, not by other people on the machine.
+  mkdirSync(dataDir, {recursive: true, mode: 0o700});
+  const file = path.join(dataDir, 'folio.db'); const own = f => {try {if (existsSync(f)) chmodSync(f, 0o600)} catch {}};
+  try {chmodSync(dataDir, 0o700)} catch {}
+  const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, pass TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL);
@@ -20,6 +23,7 @@ export function openStore(dataDir) {
     CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL, by TEXT, PRIMARY KEY (col, id));
   `);
+  for (const f of [file, file + '-wal', file + '-shm']) own(f);
   const q = sql => db.prepare(sql);
   return {
     db,

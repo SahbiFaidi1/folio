@@ -24,7 +24,7 @@ export function sniff(b) {
 }
 
 export function makeFiles(store, dataDir, env = process.env) {
-  const dir = path.join(dataDir, 'files'); mkdirSync(dir, {recursive: true});
+  const dir = path.join(dataDir, 'files'); mkdirSync(dir, {recursive: true, mode: 0o700});
   const maxBytes = Math.max(1, Number(env.FOLIO_MAX_UPLOAD_MB) || 25) * 1048576;
   const maxTotal = Math.max(1, Number(env.FOLIO_MAX_STORAGE_MB) || 5000) * 1048576;
   store.db.exec('CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, owner TEXT NOT NULL, private INTEGER NOT NULL, created INTEGER NOT NULL)');
