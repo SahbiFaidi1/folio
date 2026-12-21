@@ -1355,6 +1355,7 @@ function blockEl(b) {
 function renumber() {applyToggles(); let n = [], prev = null; for (const b of E.blocks) {if (b.t === 'num') {const d = b.ind || 0; if (!prev || prev.t !== 'num' && !(prev.ind > d)) n[d] = 0; n.length = d + 1; n[d] = (n[d] || 0) + 1; const m = b.el?.querySelector('.bm.num'); if (m) m.textContent = n[d] + '.'} else if (!(b.ind > 0)) n = []; prev = b}}
 // text: show this instead of the stored text (a merge of yours and others' that is not saved yet).
 function mountEditor(host, id, keepHist, text) {
+  if (E.id !== id) {UNDO.stack = []; UNDO.redo = []; SEL.list = []}
   const p = page(id) || {}; E.id = id; E.last = text ?? p.content ?? ''; E.blocks = parseBlocks(E.last); if (!keepHist) E.histAt = 0; E.base = E.last; E.rev = p._rev || 0;
   host.innerHTML = ''; const w = document.createElement('div'); w.className = 'ct edr'; host.append(w); E.el = w;
   for (const b of E.blocks) w.append(blockEl(b));
@@ -1364,12 +1365,13 @@ function mountEditor(host, id, keepHist, text) {
 const bOf = el => el?.closest?.('.blk')?.__b;
 const txOf = b => b.el?.querySelector('.tx');
 function insertBlock(after, b, focus = true) {
+  record('struct');
   const i = after ? E.blocks.indexOf(after) + 1 : E.blocks.length; E.blocks.splice(i, 0, b); b.dirty = true; b.gap = b.gap || 0;
   const el = blockEl(b); const ref = E.blocks[i + 1]?.el || E.el.querySelector('.etail'); E.el.insertBefore(el, ref);
   renumber(); changed(); if (focus && txOf(b)) setCaret(txOf(b), 0); return b;
 }
 function replaceBlock(b, caret) {const old = b.el; const off = caret === 'keep' && txOf(b) ? caretOff(txOf(b)) : caret; const el = blockEl(b); old.replaceWith(el); renumber(); if (caret != null && txOf(b)) setCaret(txOf(b), off); return el}
-function removeBlock(b) {const i = E.blocks.indexOf(b); if (i < 0) return; E.blocks.splice(i, 1); b.el?.remove(); renumber(); changed()}
+function removeBlock(b) {record('struct'); const i = E.blocks.indexOf(b); if (i < 0) return; E.blocks.splice(i, 1); b.el?.remove(); renumber(); changed()}
 function readBlock(b) {const tx = txOf(b); if (!tx) return; const v = b.t === 'code' ? tx.innerText.replace(/\n$/, '') : domToMd(tx); if (v !== b.text) {b.text = v; b.dirty = true}}
 function changed() {
   clearTimeout(E.saveT); E.saveT = setTimeout(flushSave, 700); setSaving('Saving…');
@@ -1400,6 +1402,7 @@ function liveMerge() {
   if (text !== theirs) changed();
 }
 function showMerged(text, saved) {
+  UNDO.stack = []; UNDO.redo = []; SEL.list = [];
   const a = document.activeElement, cb = bOf(a), raw = cb ? (readBlock(cb), serBlock(cb, 0)) : null;
   const i = E.blocks.indexOf(cb), off = cb && txOf(cb) ? caretOff(txOf(cb)) : -1, top = $('#scroll')?.scrollTop;
   const host = E.el.parentElement, id = E.id, rev = E.rev, base = E.base, inflight = E.inflight;
@@ -1436,6 +1439,9 @@ function onKey(e) {
   if (menu.open && menu.key(e)) return;
   const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b) return;
   const mod = e.metaKey || e.ctrlKey; const k = e.key;
+  if (mod && (k.toLowerCase() === 'z' || k.toLowerCase() === 'y')) {e.preventDefault(); undoEd(k.toLowerCase() === 'y' || e.shiftKey); return}
+  if (e.shiftKey && !mod && ((k === 'ArrowUp' && onFirstLine(tx)) || (k === 'ArrowDown' && onLastLine(tx))) && (k === 'ArrowUp' ? atStart(tx) || !tx.textContent : atEnd(tx) || !tx.textContent)) {const i = E.blocks.indexOf(b) + (k === 'ArrowUp' ? -1 : 1); if (E.blocks[i]) {e.preventDefault(); readBlock(b); selectRange(b, E.blocks[i])} return}
+  if (k === 'Enter' || k === 'Tab' || (k === 'Backspace' && atStart(tx)) || (k === 'Delete' && atEnd(tx)) || (mod && /^[biuek]$/i.test(k))) record('struct');
   if (mod && !e.shiftKey && 'biu'.includes(k.toLowerCase()) && k.length === 1) {e.preventDefault(); document.execCommand({b: 'bold', i: 'italic', u: 'underline'}[k.toLowerCase()]); readBlock(b); changed(); return}
   if (mod && e.shiftKey && k.toLowerCase() === 's') {e.preventDefault(); document.execCommand('strikeThrough'); readBlock(b); changed(); return}
   if (mod && k.toLowerCase() === 'e') {e.preventDefault(); fmtCode(b); return}
@@ -1477,7 +1483,7 @@ function focusNear(i, dir, end = true, start = false) {for (let j = i; j >= 0 &&
 function selectBlock(b) {b.el.classList.add('picked'); b.el.scrollIntoView({block: 'nearest'}); setTimeout(() => b.el?.classList.remove('picked'), 900)}
 function onPaste(e) {
   const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b) return;
-  const text = e.clipboardData.getData('text/plain'); if (text == null) return; e.preventDefault();
+  const text = e.clipboardData.getData('text/plain'); if (text == null) return; e.preventDefault(); record('struct');
   if (b.t === 'code' || !text.includes('\n')) {document.execCommand('insertText', false, b.t === 'code' ? text : text.replace(/\n/g, ' ')); readBlock(b); changed(); return}
   const nb = parseBlocks(text); if (!nb.length) return; const first = nb.shift();
   if (TEXT_T.has(first.t) && first.t !== 'code') document.execCommand('insertText', false, ''), (() => {const tail = splitAtCaret(tx); readBlock(b); b.text = (b.text || '') + (first.text || ''); b.dirty = true; replaceBlock(b); let at = b; for (const x of nb) at = insertBlock(at, {...x, ind: (x.ind || 0) + (b.ind || 0)}, false); if (tail) at = insertBlock(at, {t: 'p', ind: b.ind, text: tail}, false); if (txOf(at)) setCaret(txOf(at), null)})();
@@ -1538,6 +1544,7 @@ function slashItems(q) {
   return SLASH.filter(s => (canUpload() || (s[5] !== 'image' && s[5] !== 'file')) && (!q || s[2].toLowerCase().includes(q) || s[4].includes(q))).map(([g, ic, n, d, , act]) => ({g, ic, n, d, run: (tx, b) => slashRun(act, b)}));
 }
 function slashRun(act, b) {
+  record('struct');
   if (typeof act === 'function') {
     const empty = !b.text?.trim();
     if (empty || b.t === 'p') {act(b); b.dirty = true; replaceBlock(b, null); if (txOf(b)) setCaret(txOf(b), null)}
@@ -1574,6 +1581,7 @@ function mentionItems(q) {
   return [...ppl, ...dt, ...pgs];
 }
 function insertChip(tx, b, raw, html, cls, isHtml) {
+  record('struct');
   const r = selRange(); if (!r) return; const t = document.createElement('template'); t.innerHTML = chip(raw, isHtml ? html : esc(html), cls) + ' ';
   const frag = t.content; const last = frag.lastChild; r.deleteContents(); r.insertNode(frag); const s = getSelection(); const nr = document.createRange(); nr.setStartAfter(last); nr.collapse(true); s.removeAllRanges(); s.addRange(nr);
   readBlock(b); changed();
@@ -1585,8 +1593,10 @@ function blockMenu(anchor, b) {
   const COLORS = ['', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
   openPop(anchor, `<button class="opt" data-x="del">🗑 Delete</button><button class="opt" data-x="dup">⧉ Duplicate</button><button class="opt" data-x="cm">💬 Comment</button>${b.t !== 'page' ? '<button class="opt" data-x="src">‹/› Edit source</button>' : ''}<button class="opt" data-x="up">↑ Move up</button><button class="opt" data-x="down">↓ Move down</button>${conv.length ? '<div class="ph">Turn into</div>' + conv.map(([t, n]) => `<button class="opt${b.t === t ? ' sel' : ''}" data-t="${t}">${n}</button>`).join('') + '<div class="ph">Color</div><div class="cgrid">' + COLORS.map(c => `<button data-c="${c}" class="${c ? 'c-' + c : ''}" title="${c || 'Default'}">A</button>`).join('') + COLORS.slice(1).map(c => `<button data-c="${c}_bg" class="bgc c-${c}_bg" title="${c} background">A</button>`).join('') + '</div>' : ''}`);
   pop.onclick = e => {
-    const o = e.target.closest('[data-x],[data-t],[data-c]'); if (!o) return; closePop(); pop.onclick = null; readBlock(b);
+    const o = e.target.closest('[data-x],[data-t],[data-c]'); if (!o) return; closePop(); pop.onclick = null; readBlock(b); record('struct');
     const i = E.blocks.indexOf(b); const d = o.dataset;
+    // With several blocks selected, Delete and Duplicate act on all of them.
+    if (SEL.list.length > 1 && SEL.list.includes(b) && (d.x === 'del' || d.x === 'dup')) {selKey({key: d.x === 'del' ? 'Delete' : 'd', metaKey: d.x === 'dup', ctrlKey: false, shiftKey: false}); return}
     if (d.x === 'del') {if (b.t === 'toggle') {const kids = []; for (let k = i + 1; E.blocks[k] && (E.blocks[k].ind || 0) > (b.ind || 0); k++) kids.push(E.blocks[k]); for (const x of kids) removeBlock(x)} removeBlock(b); return}
     if (d.x === 'dup') {const c = {...b, el: null, raw: b.dirty ? null : b.raw, gap: 0}; if (!b.dirty) c.raw = b.raw; insertBlock(b, c, false); return}
     if (d.x === 'cm') {openComments({quote: plainOf(b).slice(0, 120)}); return}
@@ -1597,6 +1607,7 @@ function blockMenu(anchor, b) {
   };
 }
 function moveBlock(b, target, after) {
+  record('struct');
   const i = E.blocks.indexOf(b); let n = 1; if (b.t === 'toggle') while (E.blocks[i + n] && (E.blocks[i + n].ind || 0) > (b.ind || 0)) n++;
   const grp = E.blocks.splice(i, n); if (grp.includes(target)) {E.blocks.splice(i, 0, ...grp); return}
   if (after && target.t === 'toggle') {let k = E.blocks.indexOf(target); while (E.blocks[k + 1] && (E.blocks[k + 1].ind || 0) > (target.ind || 0)) k++; target = E.blocks[k]}
@@ -1616,9 +1627,61 @@ function editSource(b) {
     renumber(); changed(); paintComments();
   };
 }
+// Undo and redo for the whole page: each command (a burst of typing, Enter, a paste, a move, a delete, a turn-into)
+// is one step, with the block and caret it happened in. Others' merged changes start a fresh history.
+const UNDO = {stack: [], redo: [], at: 0, blk: null, hold: false};
+function edSnap() {
+  const a = document.activeElement, b = bOf(a); if (b) readBlock(b); const tx = b && txOf(b);
+  return {text: serialize(), i: b ? E.blocks.indexOf(b) : (UNDO.selI ?? 0), off: tx && tx.contains(a) && selRange() ? caretOff(tx) : 0};
+}
+function record(kind) {
+  if (!E.el || UNDO.hold || UNDO.busy) return;
+  const now = Date.now(), b = bOf(document.activeElement);
+  if (kind === 'type' && UNDO.blk === b && now - UNDO.at < 1200) {UNDO.at = now; return}
+  const sn = edSnap(); const top = UNDO.stack[UNDO.stack.length - 1];
+  if (!top || top.text !== sn.text) {UNDO.stack.push(sn); if (UNDO.stack.length > 200) UNDO.stack.shift()}
+  UNDO.redo = []; UNDO.at = now; UNDO.blk = kind === 'type' ? b : null;
+  if (kind !== 'type') {UNDO.hold = true; setTimeout(() => {UNDO.hold = false})}
+}
+function undoEd(redo) {
+  if (!E.el) return; const from = redo ? UNDO.redo : UNDO.stack, to = redo ? UNDO.stack : UNDO.redo;
+  const cur = edSnap(); let sn; while ((sn = from.pop()) && sn.text === cur.text);
+  if (!sn) {toast(redo ? 'Nothing to redo' : 'Nothing to undo', 1200); return}
+  to.push(cur); UNDO.busy = true; clearSel();
+  const host = E.el.parentElement, rev = E.rev, base = E.base, last = E.last, inflight = E.inflight;
+  mountEditor(host, E.id, true, sn.text); E.rev = rev; E.base = base; E.last = last; E.inflight = inflight;
+  const b = E.blocks[Math.min(Math.max(sn.i, 0), E.blocks.length - 1)]; if (b && txOf(b)) setCaret(txOf(b), Math.min(sn.off, (txOf(b).textContent || '').length));
+  UNDO.blk = null; UNDO.busy = false; changed();
+}
+
+// Several blocks at once: Shift+click, drag across blocks, or Shift+Arrow at a block's edge; then Delete, copy, cut,
+// duplicate (Cmd/Ctrl+D) or drag them together. Escape or a plain click ends the selection.
+const SEL = {list: [], anchor: null, down: null};
+function paintSel() {for (const b of E.blocks || []) b.el?.classList.toggle('sel', SEL.list.includes(b))}
+function clearSel() {if (!SEL.list.length) return; SEL.list = []; paintSel()}
+function selectRange(a, z) {
+  const i = E.blocks.indexOf(a), j = E.blocks.indexOf(z); if (i < 0 || j < 0) return;
+  SEL.anchor = a; SEL.list = E.blocks.slice(Math.min(i, j), Math.max(i, j) + 1).filter(b => !b.el?.classList.contains('hid')); UNDO.selI = Math.min(i, j);
+  document.activeElement?.blur?.(); getSelection().removeAllRanges(); paintSel();
+}
+function selKey(e) {
+  if (!SEL.list.length || !E.el) return false; const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+  const sorted = () => SEL.list.slice().sort((a, b) => E.blocks.indexOf(a) - E.blocks.indexOf(b));
+  const md = () => {const l = sorted(); const a = E.blocks.indexOf(l[0]), z = E.blocks.indexOf(l[l.length - 1]) + 1; const shift = Math.min(...l.map(b => b.ind || 0)); for (const b of l) readBlock(b); return serRange(a, z, shift)};
+  if (k === 'escape') {clearSel(); return true}
+  if (k === 'backspace' || k === 'delete') {record('struct'); const l = sorted(); const at = E.blocks.indexOf(l[0]); SEL.list = []; for (const b of l) removeBlock(b); if (!E.blocks.length) insertBlock(null, {t: 'p', text: ''}); focusNear(Math.min(at, E.blocks.length - 1), -1); return true}
+  if (mod && (k === 'c' || k === 'x')) {navigator.clipboard?.writeText(md()).then(() => toast(k === 'x' ? 'Cut' : 'Copied', 900), () => {}); if (k === 'x') {record('struct'); const l = sorted(); SEL.list = []; for (const b of l) removeBlock(b); if (!E.blocks.length) insertBlock(null, {t: 'p', text: ''})} return true}
+  if (mod && k === 'd') {record('struct'); const l = sorted(); let after = l[l.length - 1]; const copies = []; for (const b of l) {readBlock(b); const c = {...b, el: null, gap: 0, raw: b.dirty ? null : b.raw}; after = insertBlock(after, c, false); copies.push(c)} SEL.list = copies; paintSel(); return true}
+  if (mod && k === 'a') return false;
+  if (e.key.length === 1 && !mod) {clearSel(); return false}
+  if (k === 'arrowup' || k === 'arrowdown') {if (!e.shiftKey) {const l = sorted(); clearSel(); focusNear(E.blocks.indexOf(k === 'arrowup' ? l[0] : l[l.length - 1]), k === 'arrowup' ? -1 : 1); return true}
+    const l = sorted(); const edge = SEL.anchor === l[0] ? l[l.length - 1] : l[0]; const j = E.blocks.indexOf(edge) + (k === 'arrowup' ? -1 : 1); if (E.blocks[j]) selectRange(SEL.anchor, E.blocks[j]); return true}
+  return false;
+}
 const plainOf = b => b.el?.querySelector('.tx')?.textContent || b.el?.querySelector('.bc')?.textContent || '';
 let dragB = null;
 function edClick(e) {
+  if (e.target.closest?.('[data-e]') && !e.target.closest?.('[data-e=drag]')) record('struct');
   const t = e.composedPath()[0]; const x = t.closest?.('[data-e]'); if (!x || !E.el?.contains(x)) return false;
   const b = bOf(x); const k = x.dataset.e;
   if (k === 'tail') {const last = E.blocks[E.blocks.length - 1]; if (last && last.t === 'p' && !last.text) setCaret(txOf(last), 0); else insertBlock(last || null, {t: 'p', ind: 0, text: ''}); return true}
@@ -1643,6 +1706,20 @@ function iconPickFn(anchor, cb) {
 function wireEditor() {
   const v = $('#view');
   v.addEventListener('input', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) onInput(e)});
+  v.addEventListener('beforeinput', e => {if (E.el?.contains(e.target) && e.target.closest('.tx')) record(/^(insertText|insertCompositionText|deleteContentBackward|deleteContentForward)$/.test(e.inputType) ? 'type' : 'struct')});
+  // Selecting blocks with the mouse: Shift+click extends from the caret's block; a press in one block and release in another selects the run.
+  v.addEventListener('mousedown', e => {
+    const b = E.el?.contains(e.target) ? bOf(e.target) : null; if (!b) {if (!e.target.closest?.('.pop')) clearSel(); return}
+    if (e.shiftKey) {const from = SEL.anchor && E.blocks.includes(SEL.anchor) && SEL.list.length ? SEL.anchor : bOf(document.activeElement); if (from && from !== b) {e.preventDefault(); selectRange(from, b); return}}
+    if (!e.target.closest('.bdrag') || !SEL.list.includes(b)) clearSel(); SEL.down = b;
+  });
+  v.addEventListener('mouseup', e => {const a = SEL.down; SEL.down = null; const b = E.el?.contains(e.target) ? bOf(e.target) : null; if (a && b && a !== b && !e.shiftKey && !dragB) selectRange(a, b)});
+  document.addEventListener('keydown', e => {
+    if (!E.el?.isConnected) return;
+    if (SEL.list.length && selKey(e)) {e.preventDefault(); return}
+    // Undo also works when the caret is not in a block (after deleting or moving blocks with the mouse).
+    const t = e.target; if ((e.metaKey || e.ctrlKey) && /^[zy]$/i.test(e.key) && !t.closest?.('.tx') && !/INPUT|TEXTAREA|SELECT/.test(t.tagName || '') && !t.isContentEditable) {e.preventDefault(); undoEd(e.key.toLowerCase() === 'y' || e.shiftKey)}
+  }, true);
   // While an input method is composing a character, a live merge waits (redrawing would break the composition).
   v.addEventListener('compositionstart', () => {E.composing = true});
   v.addEventListener('compositionend', () => {E.composing = false; liveMerge()});
@@ -1651,7 +1728,7 @@ function wireEditor() {
   v.addEventListener('focusout', e => {const tx = e.target.closest?.('.tx'); const b = bOf(tx); if (!b || b.t === 'code') return; setTimeout(() => {if (document.activeElement === tx || !b.el?.isConnected) return; readBlock(b); if (/\*|_|`|~~|\[/.test(b.text || '')) {const h = inlineHtml(b.text); if (tx.innerHTML !== h) tx.innerHTML = h} flushSave(); if (E.id && (page(E.id)?.content || '') !== E.last && !E.el?.contains(document.activeElement)) render(true)}, 150)});
   v.addEventListener('dragstart', e => {const d = e.target.closest?.('.bdrag'); if (!d) return; dragB = bOf(d); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-block', '1'); dragB.el.classList.add('dragging')});
   v.addEventListener('dragover', e => {if (!dragB) return; const el = e.target.closest?.('.blk'); if (!el || !E.el.contains(el)) return; e.preventDefault(); const r = el.getBoundingClientRect(); for (const x of E.el.querySelectorAll('.dropb,.dropa')) x.classList.remove('dropb', 'dropa'); el.classList.add(e.clientY < r.top + r.height / 2 ? 'dropb' : 'dropa')});
-  v.addEventListener('drop', e => {if (!dragB) return; const el = e.target.closest?.('.blk'); e.preventDefault(); const tb = bOf(el); const after = el?.classList.contains('dropa'); for (const x of E.el.querySelectorAll('.dropb,.dropa')) x.classList.remove('dropb', 'dropa'); if (tb && tb !== dragB) moveBlock(dragB, tb, after); dragB.el?.classList.remove('dragging'); dragB = null});
+  v.addEventListener('drop', e => {if (!dragB) return; const el = e.target.closest?.('.blk'); e.preventDefault(); const tb = bOf(el); const after = el?.classList.contains('dropa'); for (const x of E.el.querySelectorAll('.dropb,.dropa')) x.classList.remove('dropb', 'dropa'); if (tb && tb !== dragB) {if (SEL.list.length > 1 && SEL.list.includes(dragB) && !SEL.list.includes(tb)) {const l = SEL.list.slice().sort((x, y) => E.blocks.indexOf(x) - E.blocks.indexOf(y)); record('struct'); UNDO.hold = true; let t = tb, a = after; for (const x of l) {moveBlock(x, t, a); t = x; a = true} paintSel()} else moveBlock(dragB, tb, after)} dragB.el?.classList.remove('dragging'); dragB = null});
   v.addEventListener('dragend', () => {dragB?.el?.classList.remove('dragging'); dragB = null; for (const x of E.el?.querySelectorAll('.dropb,.dropa') || []) x.classList.remove('dropb', 'dropa')});
   $('#smenu').addEventListener('mousedown', e => e.preventDefault());
   $('#smenu').addEventListener('click', e => {const o = e.target.closest('.opt'); if (o) menu.pick(menu.items[+o.dataset.i])});
