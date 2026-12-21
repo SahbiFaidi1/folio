@@ -133,6 +133,8 @@ test('Markdown and CSV archive laid out like Notion\'s export', async () => {
     {name: `Export-x/Team Wiki${id(1)}/Tasks${id(3)}.csv`, data: 'Name,Status\nOnly part\n'},
     {name: `Export-x/Team Wiki${id(1)}/Tasks${id(3)}_all.csv`, data: '\ufeffName,Status,Tags,Due,Points,Done,Site\n"Fix, quickly",Open,"a, b","December 18, 2026",3,Yes,https://example.com\nWrite docs,Done,b,"December 20, 2026 → December 22, 2026",1.5,No,\nThird,Open,,,,No,\n'},
     {name: `Export-x/Team Wiki${id(1)}/Tasks${id(3)}/Fix, quickly${id(4)}.md`, data: '# Fix, quickly\n\nStatus: Open\nTags: a, b\n\nThe row\'s own text.\n'},
+    {name: `Export-x/Ideas${id(5)}.csv`, data: 'Name\nReview\n'},
+    {name: `Export-x/Ideas${id(5)}/Review${id(6)}.md`, data: '# Review\n\nDecision: defer launch\nMore text.\n'},
     {name: `Export-x/Loose/Note.md`, data: 'No heading here.'},
     {name: '__MACOSX/._junk', data: 'x'},
   ]);
@@ -145,17 +147,18 @@ test('Markdown and CSV archive laid out like Notion\'s export', async () => {
   assert.equal(wiki.data.parent, r.json.root); assert.equal(onb.data.parent, wiki.id);
   assert.ok(wiki.data.content.includes(`<mention-page url="https://folio.local/${onb.id}">Onboarding</mention-page>`));
   assert.match(wiki.data.content, /<image source="files\/[A-Za-z0-9_-]{22}">Logo<\/image>/);
-  const [db] = await docs(bo, 'dbs'); assert.equal(db.data.title, 'Tasks'); assert.equal(db.data.parent, wiki.id);
+  const db = (await docs(bo, 'dbs')).find(d => d.data.title === 'Tasks'); assert.ok(db); assert.equal(db.data.parent, wiki.id);
   assert.ok(wiki.data.content.includes(`<mention-database url="https://folio.local/${db.id}">`));
   const sch = JSON.parse(db.data.sources)[0].schema;
   assert.deepEqual(Object.fromEntries(Object.entries(sch).map(([k, v]) => [k, v.type])), {Name: 'title', Status: 'select', Tags: 'multi_select', Due: 'date', Points: 'number', Done: 'checkbox', Site: 'url'});
-  const rows = (await docs(bo, 'rows')).map(d => ({id: d.id, title: d.data.title, ...JSON.parse(d.data.props)}));
+  const rows = (await docs(bo, 'rows')).filter(d => d.data.db === db.id).map(d => ({id: d.id, title: d.data.title, ...JSON.parse(d.data.props)}));
   assert.equal(rows.length, 3, 'the complete _all table, not the partial one');
   const fix = rows.find(x => x.title === 'Fix, quickly');
   assert.deepEqual([fix.Tags, fix.Due, fix.Points, fix.Done], [['a', 'b'], {start: '2026-12-18'}, 3, true]);
   assert.deepEqual(rows.find(x => x.title === 'Write docs').Due, {start: '2026-12-20', end: '2026-12-22'});
   const rowPage = pages.find(d => d.id === fix.id);
   assert.equal(rowPage.data.parentType, 'database'); assert.equal(rowPage.data.content, 'The row\'s own text.', 'property lines dropped');
+  assert.equal(by('Review').data.content, 'Decision: defer launch\nMore text.', 'text with a colon is not taken for a property line');
   assert.equal(by('Note').data.parent, by('Loose').id, 'a folder without a page gets one');
 });
 

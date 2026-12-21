@@ -311,6 +311,7 @@ function importMarkdown(entries, ctx) {
   };
   // Databases first: their rows exist before the pages that belong to them are matched.
   const dbRows = new Map();   // db node -> Map(title -> [row ids])
+  const dbCols = new Map();   // db node -> its column names, to tell Notion's repeated property lines from text
   const anyRows = new Map();  // title -> [{id, db}] across every table
   const laterDbs = [], laterRows = [];
   const rowDb = new Map();    // row id -> db node
@@ -322,7 +323,7 @@ function importMarkdown(entries, ctx) {
     // A database's parent can be a row's page whose id is settled only in pass 1, so databases are written after it.
     const parent = () => parents.get(e.name)?.id || W.root(priv);
     if (!grid.length) {laterDbs.push(() => W.db(n.id, priv, {title: nice(e.name), parent: parent(), sources: [{name: 'Main', schema: {Name: {type: 'title'}}, views: [{name: 'Table', type: 'table'}]}]})); dbRows.set(n, new Map()); continue}
-    const [header, ...body] = grid; const {schema, toProps: plain} = inferSchema(header, body);
+    const [header, ...body] = grid; const {schema, toProps: plain} = inferSchema(header, body); dbCols.set(n, new Set(header.map(h => String(h).trim())));
     // A "Files & media" column holds paths to files in the archive, relative to the table: upload them and link to them.
     // Notion writes these paths relative to the folder above the table, so each folder up to the top is tried.
     const at = x => {let t; try {t = decodeURIComponent(x)} catch {return null} if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return null;
@@ -358,7 +359,8 @@ function importMarkdown(entries, ctx) {
       if (ids?.length) {n.id = ids.shift(); row = 'match'}
       else if (elsewhere && elsewhere.length === 1) {const x = elsewhere[0]; const l = dbRows.get(x.db).get(title); l.splice(l.indexOf(x.id), 1); n.id = x.id; row = 'match'; plannedParent.set(n, x.db)}
       else row = 'new';
-      if (row === 'match') text = text.replace(/^\s*(?:[^\n:]{1,60}:[^\n]*\n)+/, '');   // drop the property lines Notion repeats
+      // Drop the property lines Notion repeats under the title ("Column: value"), never text that merely has a colon.
+      if (row === 'match') {const cols = dbCols.get(plannedParent.get(n) || parent) || new Set(); const lines = text.replace(/^\n+/, '').split('\n'); let k = 0; while (k < lines.length && cols.has((lines[k].match(/^([^:\n]{1,100}):\s/) || [])[1]?.trim())) k++; if (k) text = lines.slice(k).join('\n')}
     }
     return {e, n, parent: plannedParent.get(n) || parent, title, text, row};
   });
