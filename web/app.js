@@ -848,9 +848,11 @@ function mountDb(el, dbId, opt) {
 // The schema as one view shows it: its columns in the view's order; the others marked hidden (still there for grouping).
 function viewSch(sch, view) {
   if (!Array.isArray(view?.props)) return sch;
+  // vhidden: left out of this view only (still there for grouping a board); hidden alone means deleted.
+  const has = (o, n) => Object.prototype.hasOwnProperty.call(o, n);
   const out = {}; for (const [n, s] of Object.entries(sch)) if (s.type === 'title') out[n] = s;
-  for (const n of view.props) if (sch[n] && !out[n]) out[n] = sch[n];
-  for (const [n, s] of Object.entries(sch)) if (!out[n]) out[n] = {...s, hidden: true};
+  for (const n of view.props) if (has(sch, n) && !has(out, n)) out[n] = sch[n];
+  for (const [n, s] of Object.entries(sch)) if (!has(out, n)) out[n] = {...s, hidden: true, vhidden: true};
   return out;
 }
 function visibleProps(sch) {const e = Object.entries(sch).filter(([, s]) => !s.hidden); const t = e.filter(([, s]) => s.type === 'title'); return [...t, ...e.filter(([, s]) => s.type !== 'title')]}
@@ -861,7 +863,7 @@ function tableHtml(dbId, rows, sch) {
     rows.map(r => `<tr>${cols.map(([n, s]) => s.type === 'title' ? `<td class="tc"><div class="pv" data-a="pv" data-row="${r.id}" data-prop="${esc(n)}"><span>${esc(cleanIcon(r.icon) ? cleanIcon(r.icon) + ' ' : '')}${esc(r.title) || '<span class="empty">Untitled</span>'}</span><button class="open" data-nav="${r.id}">⤢ Open</button><button class="open" data-a="rowmenu" data-row="${r.id}" aria-label="Row options">⋯</button></div></td>` : `<td>${cell(r, n, s)}</td>`).join('')}</tr>`).join('')
   }</tbody></table></div><button class="addrow" data-a="addrow" data-db="${dbId}">＋ New row</button>`;
 }
-const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch).filter(([, s]) => !s.hidden); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
+const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch).filter(([, s]) => !s.hidden || s.vhidden); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
 const cardProps = (r, sch, skip) => Object.entries(sch).filter(([n, s]) => s.type !== 'title' && !s.hidden && n !== skip).map(([n, s]) => shown(r, n, s)).filter(Boolean).slice(0, 4).map(h => `<div class="cp">${h}</div>`).join('');
 function boardHtml(dbId, rows, sch, view) {
   const g = groupProp(sch, view); if (!g) return '<p class="hint">Add a select or status property to group this board.</p>' + tableHtml(dbId, rows, sch);
@@ -1802,7 +1804,7 @@ function propSettings(anchor, dbId, key) {
   }
 }
 // Columns of the open view: which it hides (that the database still has), and changing which it shows.
-function curView(dbId) {const st = vsOf(dbId); const vv = dbMeta(dbId).sources[st.src].views || []; return {st, i: Math.min(st.v, Math.max(vv.length - 1, 0)), view: vv[st.v] || vv[0]}}
+function curView(dbId) {const st = vsOf(dbId); const vv = dbMeta(dbId).sources[st.src].views || []; const i = Math.min(Math.max(st.v | 0, 0), Math.max(vv.length - 1, 0)); return {st, i, view: vv[i]}}
 function hiddenHere(dbId) {
   const {st, view} = curView(dbId); const sch = dbMeta(dbId).sources[st.src].schema;
   return Array.isArray(view?.props) ? Object.keys(sch).filter(n => sch[n].type !== 'title' && !sch[n].hidden && !view.props.includes(n)) : [];
