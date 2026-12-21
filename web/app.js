@@ -2124,9 +2124,11 @@ function inboxItems() {
     const reply = c.root && mine.has(c.root);
     if (tagged || reply) out.push({id: 'c:' + c.id, page: c.page, at: c.at || 0, who: c.name || userName(c.by), what: tagged ? 'mentioned you' : 'replied', text: text.replace(/<[^>]+>/g, '').slice(0, 90)});
   }
+  // You can be mentioned under your own id or, in imported pages, under the id your name had where they came from.
+  const myIds = [me, ...Object.entries(S.users || {}).filter(([, n]) => myName && String(n).trim().toLowerCase() === myName.toLowerCase()).map(([i]) => i)];
   for (const id of allIds()) {
-    const p = page(id); if (!p || p.deleted || gone(id) || !p.content || p.by === me) continue;
-    if (String(p.content).includes('user://' + me)) out.push({id: 'p:' + id + ':' + (p.updatedAt || 0), page: id, at: p.updatedAt || 0, who: userName(p.by), what: 'mentioned you in the page', text: ''});
+    const p = page(id); if (!p || p.deleted || gone(id) || !p.content || !p.by || !p.updatedAt || p.by === me) continue;
+    if (myIds.some(m => String(p.content).includes('user://' + m))) out.push({id: 'p:' + id + ':' + (p.updatedAt || 0), page: id, at: p.updatedAt || 0, who: userName(p.by), what: 'mentioned you in the page', text: ''});
   }
   return out.sort((a, b) => b.at - a.at).slice(0, 60);
 }
