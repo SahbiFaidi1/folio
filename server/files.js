@@ -5,6 +5,7 @@
 import {randomBytes} from 'node:crypto';
 import {mkdirSync, writeFileSync, createReadStream, statSync, rmSync, readdirSync} from 'node:fs';
 import path from 'node:path';
+import {makeAssets} from './assets.js';
 
 const starts = (b, sig, at = 0) => b.length >= at + sig.length && sig.every((x, i) => b[at + i] === x);
 const ascii = (b, s, at = 0) => starts(b, [...s].map(c => c.charCodeAt(0)), at);
@@ -23,26 +24,34 @@ export function sniff(b) {
   return ['application/octet-stream', false];   // includes SVG and HTML on purpose: they can carry scripts
 }
 
-export function makeFiles(store, dataDir, env = process.env) {
+export function makeFiles(store, dataDir, env = process.env, seedDir = path.join(dataDir, 'seed')) {
   const dir = path.join(dataDir, 'files'); mkdirSync(dir, {recursive: true, mode: 0o700});
   const maxBytes = Math.max(1, Number(env.FOLIO_MAX_UPLOAD_MB) || 25) * 1048576;
   const maxTotal = Math.max(1, Number(env.FOLIO_MAX_STORAGE_MB) || 5000) * 1048576;
   store.db.exec('CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, owner TEXT NOT NULL, private INTEGER NOT NULL, created INTEGER NOT NULL)');
   const q = sql => store.db.prepare(sql);
   const cleanName = n => String(n || 'file').replace(/[\u0000-\u001f\u007f"\\/<>:|?*]/g, '').trim().slice(0, 120) || 'file';
+  const assets = makeAssets(store, seedDir);
+  const mayRead = (user, f) => !!user && !!f && (!f.private || f.owner === user.id) && assets.fileAllowed(user, f.id);
   return {
-    maxBytes,
+    maxBytes, mayRead, mayReadSeed: assets.mayReadSeed, seedIndex: assets.seedIndex,
     get: id => /^[A-Za-z0-9_-]{22}$/.test(id || '') ? q('SELECT * FROM files WHERE id = ?').get(id) : null,
-    mayRead: (user, f) => !!user && !!f && (!f.private || f.owner === user.id),
-    mayDelete: (user, f) => !!user && !!f && (f.owner === user.id || (!f.private && user.role === 'owner')),
-    add(user, name, bytes, isPrivate) {
+    isRestricted: f => !f || !!f.private || !assets.fileAllowed(null, f.id),
+    mayDelete: (user, f) => mayRead(user, f) && (f.owner === user.id || (!f.private && user.role === 'owner')),
+    add(user, name, bytes, isPrivate, col, doc) {
+      const binding = assets.binding(user, col, doc);
+      if (binding && /^(owner|data\/users\/)/.test(binding.col)) isPrivate = true;
       if (!bytes.length) throw Object.assign(new Error('The file is empty.'), {status: 400});
       if (bytes.length > maxBytes) throw Object.assign(new Error(`The file is larger than ${maxBytes / 1048576} MB.`), {status: 413});
       if ((q('SELECT COALESCE(SUM(size), 0) AS n FROM files').get().n) + bytes.length > maxTotal) throw Object.assign(new Error('The workspace is out of file storage.'), {status: 413});
       const id = randomBytes(16).toString('base64url'); const [type, inline] = sniff(bytes);
       writeFileSync(path.join(dir, id), bytes, {mode: 0o600});
       const f = {id, name: cleanName(name), type, size: bytes.length, owner: user.id, private: isPrivate ? 1 : 0, created: Date.now()};
-      q('INSERT INTO files (id, name, type, size, owner, private, created) VALUES (?, ?, ?, ?, ?, ?, ?)').run(f.id, f.name, f.type, f.size, f.owner, f.private, f.created);
+      const record = () => {
+        q('INSERT INTO files (id, name, type, size, owner, private, created) VALUES (?, ?, ?, ?, ?, ?, ?)').run(f.id, f.name, f.type, f.size, f.owner, f.private, f.created);
+        assets.bind(id, binding);
+      };
+      if (binding) store.tx(record); else record();
       return {id, name: f.name, type, size: f.size, inline, url: 'files/' + id};
     },
     // Files on disk without a record (left by an import that failed halfway) are deleted once they are an hour old.
@@ -57,7 +66,7 @@ export function makeFiles(store, dataDir, env = process.env) {
       if (!st) {res.writeHead(404, {'Content-Type': 'text/plain'}); return res.end('Not found')}
       const inline = sniffInline(f.type);
       res.writeHead(200, {
-        'Content-Type': f.type, 'Content-Length': st.size, 'Cache-Control': 'private, max-age=31536000, immutable',
+        'Content-Type': f.type, 'Content-Length': st.size, 'Cache-Control': 'private, no-store',
         'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
         // A file opened directly can never run scripts or load anything.
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",

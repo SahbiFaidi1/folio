@@ -1,11 +1,12 @@
 // Folio server: static web app, accounts, document storage with live updates, uploads, integrations, and the AI proxy.
 // Node's standard library only (plus the Claude SDK in ai/providers/anthropic.js).
 import http from 'node:http';
-import {createReadStream, existsSync, statSync, readFileSync} from 'node:fs';
+import {createReadStream, existsSync, statSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
 import {openStore, access} from './store.js';
+import {sharingFor} from './sharing.js';
 import {makeAuth} from './auth.js';
 import {makeLimits} from './limits.js';
 import {makeAI} from './ai/index.js';
@@ -77,10 +78,15 @@ export function createApp(opts = {}) {
   }
   // Tells everyone who has the workspace open (and may read that collection) about a change.
   function publish(col, id, data, ws = MAIN) {
-    const line = `data: ${JSON.stringify({col, id, data})}\n\n`;
-    for (const s of streams) if (s.ws === ws && access(s.user, col).read) s.res.write(line);
+    const w = spaces.get(ws), policy = sharingFor(w.store,w.seedDir);
+    for (const s of streams) if (s.ws === ws && access(s.user,col).read && policy.canRead(s.user,col,id)) {
+      s.res.write(`data: ${JSON.stringify({col,id,data:policy.project(s.user,col,id,data)})}\n\n`);
+    }
   }
-  const files = makeFiles(store, dataDir, opts.env); files.sweepOrphans();
+  // Never include an id, title or audience in an invalidation sent to previously unauthorized tabs.
+  const sharingVersions = new Map();
+  function invalidate(ws,notify = () => true) {sharingVersions.set(ws,(sharingVersions.get(ws) || 0) + 1); for (const s of streams) if (s.ws === ws && notify(s.user)) s.res.write('data: {"col":"sharing"}\n\n')}
+  const files = makeFiles(store, dataDir, opts.env, seedDir); files.sweepOrphans();
   const spaces = makeWorkspaces({store, files, dataDir, seedDir, env});
   // Which workspace a request is for: the tab names it (header, or ?ws= for live updates), else the last one opened.
   const wsWanted = (req, url) => {const w = req.headers['x-folio-workspace'] || url.searchParams.get('ws') || cookies(req).folio_ws || MAIN; return spaces.isId(w) ? w : MAIN};
@@ -126,16 +132,6 @@ export function createApp(opts = {}) {
     res.writeHead(200, {'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache});
     createReadStream(file).pipe(res);
   }
-  // The imported workspace, without what someone has since moved out of the shared space: those pages, databases
-  // and rows are not sent to anyone. Their own private copy is in that person's private collections.
-  const seedCache = new Map();
-  function seedVisible(store, file, isPages) {
-    const mt = statSync(file).mtimeMs; let c = seedCache.get(file);
-    if (!c || c.mt !== mt) {c = {mt, data: JSON.parse(readFileSync(file, 'utf8'))}; seedCache.set(file, c)}
-    if (isPages) {const gone = store.movedIds('pages'); return gone.size ? c.data.filter(x => !gone.has(x.id)) : c.data}
-    const gone = store.movedIds('dbs'), rows = store.movedIds('rows'); if (!gone.size && !rows.size) return c.data;
-    return c.data.filter(d => !gone.has(d.id)).map(d => rows.size ? {...d, sources: (d.sources || []).map(s => ({...s, rows: (s.rows || []).filter(r => !rows.has(r.id))}))} : d);
-  }
   // Shared comments: the author's name is set here, not taken from the browser. Only the author (or the owner) may
   // change or delete a comment; anyone who can comment may resolve it, and an editor may move it along with its page.
   function checkComment(store, user, id, data) {
@@ -158,7 +154,7 @@ export function createApp(opts = {}) {
       if (!user) return send(res, 200, {user: null, mode, setup: mode === 'web' && auth.count() === 0});
       // The workspace this tab opens: the one asked for if the person belongs to it, else their first one.
       let cur = null; try {cur = workspaceFor(req, url, user, true)} catch {}
-      const body = {user: cur ? cur.user : {...user, role: null}, mode, name: cur ? spaces.nameOf(cur.w.id) : 'Folio', ws: cur ? {id: cur.w.id, name: spaces.nameOf(cur.w.id), role: cur.user.role} : null, workspaces: spaces.list(user), ai: ai.status()};
+      const body = {user: cur ? cur.user : {...user, role: null}, mode, name: cur ? spaces.nameOf(cur.w.id) : 'Folio', ws: cur ? {id: cur.w.id, name: spaces.nameOf(cur.w.id), role: cur.user.role, sharingVersion:sharingVersions.get(cur.w.id) || 0} : null, workspaces: spaces.list(user), ai: ai.status()};
       return send(res, 200, body, cur ? {'Set-Cookie': wsCookie(req, cur.w.id)} : {});
     }
     if (p === '/api/signup' && m === 'POST') {
@@ -209,12 +205,13 @@ export function createApp(opts = {}) {
       if (limited('signin', 'join:' + user.id, 20, 6e5)) throw new HttpError(429, 'Too many attempts. Wait a few minutes.');
       const id = auth.join(user.id, (await readJson(req)).code); return send(res, 200, {id, name: spaces.nameOf(id)}, {'Set-Cookie': wsCookie(req, id)});
     }
-    if (p === '/api/workspaces/leave' && m === 'POST') {const id = String((await readJson(req)).id || ''); spaces.leave(user, id); kick(user.id, id); return send(res, 200, {ok: true})}
+    if (p === '/api/workspaces/leave' && m === 'POST') {const id = String((await readJson(req)).id || ''); spaces.leave(user, id); const w = spaces.get(id); sharingFor(w.store,w.seedDir).forgetMember(user.id); kick(user.id, id); return send(res, 200, {ok: true})}
 
     // Everything below is about one workspace, with the person's role in that workspace.
     const cur = workspaceFor(req, url, user, false); user = cur.user;
     const W = cur.w, store = W.store, files = W.files, wsSeed = W.seedDir;
     const pub = (col, id, data) => publish(col, id, data, W.id);
+    const refreshRole = () => {const role = spaces.roleIn(auth.byId(user.id),W.id); if (!role) throw new HttpError(403,'No access.'); user = {...user,role}};
 
     if (p === '/api/users' && m === 'GET') {
       const all = W.id === MAIN ? auth.all() : spaces.members(W.id);
@@ -231,20 +228,47 @@ export function createApp(opts = {}) {
       integ.get(W.id)?.close(); integ.delete(W.id); routeQ.dropWs.run(W.id); spaces.remove(W.id); return send(res, 200, {ok: true}, {'Set-Cookie': wsCookie(req, MAIN)});
     }
 
+    const sharing = sharingFor(store,wsSeed);
+    if (p === '/api/sharing' && (m === 'GET' || m === 'PUT')) {
+      const b = m === 'PUT' ? await readJson(req) : null;
+      const id = url.searchParams.get('id'), col = url.searchParams.get('col') || 'pages';
+      if (m === 'PUT') refreshRole();
+      if (!/^(?:owner|data\/users\/[\w-]+\/lists\/)?(?:pages|dbs|rows)$/.test(col) || !id || !/^[\w-]{1,80}$/.test(id)) throw new HttpError(400,'Bad page address.');
+      const people = W.id === MAIN ? auth.all() : spaces.members(W.id);
+      const seedOwner = people.find(x => x.role === 'owner')?.id;
+      const info = sharing.info(user,col,id,seedOwner);
+      if (m === 'GET') return send(res,200,info);
+      if (!info.canManage) throw new HttpError(403,'Only the page author can change sharing.');
+      const members = b?.members, validIds = new Set(people.map(p => p.id));
+      if (members !== null && (!Array.isArray(members) || members.some(id => !validIds.has(id)))) throw new HttpError(400,'Choose members of this workspace.');
+      const ids = members && [...new Set(members.filter(id => id !== user.id))];
+      if (info.private) {
+        if (!ids) throw new HttpError(400,'Choose who to share this private page with.');
+        sharing.promote(user,col,id,ids,seedOwner);
+      } else sharing.setMembers(id,user.id,ids);
+      invalidate(W.id); return send(res,200,sharing.info(user,'pages',id,seedOwner));
+    }
     if (p === '/api/docs' && m === 'GET') {
       const col = url.searchParams.get('col'); if (!access(user, col).read) throw new HttpError(403, 'No access.');
-      return send(res, 200, {docs: store.list(col)});
+      return send(res, 200, {docs: store.list(col).flatMap(({id,data}) => {const d = sharing.project(user,col,id,data); return d ? [{id,data:d}] : []})});
     }
     if (p === '/api/docs' && (m === 'PUT' || m === 'DELETE')) {
       const b = m === 'PUT' ? await readJson(req) : {col: url.searchParams.get('col'), id: url.searchParams.get('id')};
+      refreshRole();
       if (!access(user, b.col).write) throw new HttpError(403, 'You only have view access.');
       if (!/^[A-Za-z0-9_-]{1,80}$/.test(b.id || '')) throw new HttpError(400, 'Bad id.');
+      const cur = store.get(b.col,b.id);
+      // Check the stored version before a conflict, merge or comment error could disclose it.
+      sharing.checkWrite(user,b.col,b.id,cur,m === 'DELETE' ? null : cur || b.data);
       if (b.col === 'comments') {const d = checkComment(store, user, b.id, m === 'DELETE' ? null : b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? b.data : {}); if (d) b.data = d}
-      if (m === 'DELETE') {store.del(b.col, b.id); pub(b.col, b.id, null); return send(res, 200, {ok: true})}
+      // Do not let hard delete + recreation transfer management of a page and its children.
+      if (m === 'DELETE' && b.col === 'pages' && cur && store.creator('pages',b.id) !== user.id) throw new HttpError(403,'Only the creator can permanently remove this page.');
+      if (m === 'DELETE') {pub(b.col,b.id,null); store.del(b.col,b.id); if (cur && ['pages','dbs','rows'].includes(b.col) && sharing.hasRestrictions()) invalidate(W.id); return send(res,200,{ok:true})}
       if (!b.data || typeof b.data !== 'object' || Array.isArray(b.data)) throw new HttpError(400, 'Bad document.');
-      const cur = store.get(b.col, b.id);
+      const original = sharing.current(b.col,b.id);
+      const visible = original && sharing.project(user,b.col,b.id,original);
       // A save that names the version it builds on is refused when someone saved a newer one meanwhile.
-      if (b.expect != null && b.base == null && !Array.isArray(b.fields)) {if (cur && !cur.moved && (cur.updatedAt || 0) !== Number(b.expect)) return send(res, 409, {error: 'Someone saved this first.', code: 'conflict', doc: cur})}
+      if (b.expect != null && b.base == null && !Array.isArray(b.fields)) {if (cur && !cur.moved && (cur.updatedAt || 0) !== Number(b.expect)) return send(res, 409, {error: 'Someone saved this first.', code: 'conflict', doc: visible})}
       // Saves that say what they changed (and, for page text, what they started from) are merged with whatever
       // others saved meanwhile, so people working at the same time never overwrite each other.
       if (b.base != null && typeof b.base !== 'string') throw new HttpError(400, 'Bad base.');
@@ -252,14 +276,27 @@ export function createApp(opts = {}) {
       // _rev counts saves of this document on the server, so browsers can tell which version is newer
       // (their clocks may disagree). Reading, merging and storing happen without a pause in between.
       const saved = {...doc, _rev: (cur && !cur.moved ? Number(cur._rev) || 0 : 0) + 1};
-      store.put(b.col, b.id, saved, user.id); pub(b.col, b.id, saved); integrationsFor(W.id)?.onChange(b.col, b.id, saved, user.id);
-      return send(res, 200, {ok: true, rev: saved._rev, ...(merged ? {merged: true, clash, doc: saved} : {})});
+      if (visible && visible !== original) for (const k of Object.keys(original)) {
+        if (!(k in saved) && !cur) continue; // an absent seed field is inherited, not erased
+        if (visible[k] === original[k] || saved[k] === original[k]) continue;
+        if (JSON.stringify(saved[k]) === JSON.stringify(visible[k])) saved[k] = original[k];
+        else throw new HttpError(403,'This field contains a restricted reference.');
+      }
+      sharing.checkWrite(user,b.col,b.id,cur,saved);
+      const structural = ['pages','dbs','rows'].includes(b.col) && ((original && ['moved','parent','db','page','root','seedRows'].some(k => (original[k] ?? null) !== (saved[k] ?? null))) || (!original && sharing.restricted(b.col,b.id,saved)));
+      store.put(b.col,b.id,saved,user.id);
+      pub(b.col,b.id,saved);
+      // Moving or deleting only changes who can see what where some page is restricted; elsewhere, no tab needs to reload.
+      if (structural && sharing.hasRestrictions()) invalidate(W.id,u => original || !sharing.canRead(u,b.col,b.id));
+      integrationsFor(W.id)?.onChange(b.col,b.id,saved,user.id);
+      return send(res,200,{ok:true,rev:saved._rev,...(merged ? {merged:true,clash,doc:sharing.project(user,b.col,b.id,saved)} : {})});
     }
     if (p === '/api/events' && m === 'GET') {
       let mine = 0; for (const x of streams) if (x.user.id === user.id) mine++;
       if (mine >= MAX_STREAMS_PER_PERSON || streams.size >= MAX_STREAMS) throw new HttpError(429, 'Too many open tabs. Close some and reload.');
       res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'});
       res.write('retry: 2000\n\n');
+      if (url.searchParams.has('sharing') && url.searchParams.get('sharing') !== String(sharingVersions.get(W.id) || 0)) res.write('data: {"col":"sharing"}\n\n');
       const s = {res, user, ws: W.id}; streams.add(s);
       const beat = setInterval(() => res.write(': keep-alive\n\n'), 25000);
       req.on('close', () => {clearInterval(beat); streams.delete(s)});
@@ -287,8 +324,9 @@ export function createApp(opts = {}) {
       if (user.role === 'viewer') throw new HttpError(403, 'You only have view access.');
       if (limited('upload', user.id, 120, 6e5)) throw new HttpError(429, 'Too many uploads. Wait a few minutes.');
       if (Number(req.headers['content-length']) > files.maxBytes) throw new HttpError(413, `The file is larger than ${files.maxBytes / 1048576} MB.`);
-      const bytes = await readRaw(req, files.maxBytes);
-      return send(res, 200, files.add(user, url.searchParams.get('name'), bytes, url.searchParams.get('private') === '1'));
+      const bytes = await readRaw(req, files.maxBytes); refreshRole();
+      if (user.role === 'viewer') throw new HttpError(403,'You only have view access.');
+      return send(res, 200, files.add(user, url.searchParams.get('name'), bytes, url.searchParams.get('private') === '1', url.searchParams.get('col'), url.searchParams.get('doc')));
     }
     if (p === '/api/files' && m === 'DELETE') {
       const f = files.get(url.searchParams.get('id')); if (!files.mayDelete(user, f)) throw new HttpError(404, 'Not found.');
@@ -307,7 +345,8 @@ export function createApp(opts = {}) {
       if (limited('move', user.id, 20, 6e5)) throw new HttpError(429, 'Too many imports. Wait a few minutes.');
       const max = Math.max(1, Number(process.env.FOLIO_MAX_IMPORT_MB) || 1024) * 1048576;
       if (Number(req.headers['content-length']) > max) throw new HttpError(413, `The archive is larger than ${max / 1048576} MB.`);
-      const bytes = await readRaw(req, max);
+      const bytes = await readRaw(req, max); refreshRole();
+      if (user.role === 'viewer') throw new HttpError(403,'You only have view access.');
       // All or nothing: if the archive fails halfway, nothing of it is kept, and others are only told about what was kept.
       const later = []; const out = store.tx(() => importZip({store, files, user, publish: (...a) => later.push(a), bytes, into: url.searchParams.get('into'), limits: {maxTotal: max * 5, maxFile: Math.max(files.maxBytes, 50 * 1048576)}}));
       for (const a of later) pub(...a);
@@ -333,7 +372,7 @@ export function createApp(opts = {}) {
       if (p === '/api/admin/remove' && m === 'POST') {
         const b = await readJson(req); const r = W.id === MAIN ? auth.remove(b.id) : spaces.removeMember(W.id, b.id);
         if (!r) throw new HttpError(400, 'That person cannot be removed.');
-        kick(b.id, r === 'deleted' ? undefined : W.id); if (r === 'deleted') myCalendars.forget(b.id); return send(res, 200, {ok: true});
+        sharing.forgetMember(b.id); kick(b.id, r === 'deleted' ? undefined : W.id); if (r === 'deleted') myCalendars.forget(b.id); return send(res, 200, {ok: true});
       }
     }
     throw new HttpError(404, 'Not found.');
@@ -346,6 +385,7 @@ export function createApp(opts = {}) {
     if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     try {
       const url = new URL(req.url, 'http://x'); let p; try {p = decodeURIComponent(url.pathname)} catch {throw new HttpError(400, 'Bad address.')}
+      if (/[\\\0]/.test(p) || p.split('/').some((v,i) => v === '..' || v === '.' || (!v && i > 0 && p !== '/'))) throw new HttpError(404,'Not found.');
       // The desktop app answers only requests addressed to this machine (blocks DNS-rebinding tricks).
       if (mode === 'desktop' && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) throw new HttpError(403, 'Refused.');
       // For monitoring: says only whether the server and its database answer.
@@ -369,25 +409,20 @@ export function createApp(opts = {}) {
         // Looked up in the workspace this browser has open, then in the person's other workspaces
         // (a page open in another tab may show a file from there). File ids cannot be guessed.
         const id = p.slice(7);
-        for (const w of [spaces.get(spaces.roleIn(user, wsWanted(req, url)) ? wsWanted(req, url) : null), ...spaces.forUser(user)].filter(Boolean)) {
-          const f = w.files.get(id); if (f) {if (!w.files.mayRead(user, f)) break; return w.files.serve(res, f)}
+        for (const w of spaces.forUser(user)) {
+          const f = w.files.get(id); if (f) {if (!w.files.mayRead({...user,role:spaces.roleIn(user,w.id)},f)) break; return w.files.serve(res,f)}
         }
         throw new HttpError(404, 'Not found.');
       }
-      const here = spaces.roleIn(user, wsWanted(req, url)) ? spaces.get(wsWanted(req, url)) : spaces.forUser(user)[0];
-      if (!here && (p.startsWith('/data/') || p.startsWith('/img/'))) throw new HttpError(403, 'You are not a member of this workspace.');
-      const seedDir = here?.seedDir;
-      if (p === '/data/pages.json' || p === '/data/dbs.json') {
-        const f = inside(seedDir, p.slice(1)); if (!f || !existsSync(f)) return send(res, 200, []);
-        return send(res, 200, seedVisible(here.store, f, p === '/data/pages.json'), {'Cache-Control': 'private, no-cache'});
-      }
       if (p.startsWith('/data/') || p.startsWith('/img/')) {
-        const f = inside(seedDir, p.slice(1));
-        if (f && existsSync(f)) return serveFile(res, f, p.startsWith('/img/') ? 'private, max-age=86400' : 'no-cache');
-        // A workspace without imported content or images is fine: answer with "nothing".
-        if (/^\/data\/(pages|dbs)\.json$/.test(p)) return send(res, 200, []);
-        if (p === '/data/users.json' || p === '/img/pk/index.json') return send(res, 200, {});
-        throw new HttpError(404, 'Not found.');
+        const {w,user:reader} = workspaceFor(req,url,user,false), policy = sharingFor(w.store,w.seedDir);
+        if (p === '/data/pages.json' || p === '/data/dbs.json') {
+          const col = p === '/data/pages.json' ? 'pages' : 'dbs';
+          return send(res,200,[...policy.seed[col].values()].map(d => policy.project(reader,col,d.id,d)).filter(Boolean));
+        }
+        if (p === '/data/users.json' || /^\/img\/pk\/(?:index|\d+)\.json$/.test(p)) return send(res,200,w.files.seedIndex(reader,p));
+        if (p.startsWith('/img/') && w.files.mayReadSeed(reader,p)) {res.setHeader('Content-Security-Policy',"sandbox; default-src 'none'"); return serveFile(res,inside(w.seedDir,p.slice(1)),'private, no-store')}
+        throw new HttpError(404,'Not found.');
       }
       const f = inside(webDir, p === '/' ? 'index.html' : p.slice(1));
       if (!f) throw new HttpError(404, 'Not found.');

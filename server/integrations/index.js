@@ -11,7 +11,7 @@ import {randomBytes, createHash} from 'node:crypto';
 import {makeWorkspace, newDocId} from './workspace.js';
 import {safeRequest} from './net.js';
 import {toICS, parseICS, applyEvents, dateProp} from './calendar.js';
-import {makeHooks, EVENTS} from './hooks.js';
+import {makeHooks, describe, EVENTS} from './hooks.js';
 import {GITHUB_DB, verify, toRow, rowId} from './github.js';
 import {makeLimits} from '../limits.js';
 
@@ -40,14 +40,22 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
   const save = (id, kind, config, by) => {q('INSERT INTO integrations (id, kind, config, created, by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET config = excluded.config').run(id, kind, JSON.stringify(config), Date.now(), by || null); routes?.add(id)};
   const drop = id => {q('DELETE FROM integrations WHERE id = ?').run(id); routes?.drop(id)};
   const patch = (c, extra) => {const {id, kind, created, ...config} = {...c, ...extra}; save(id, kind, config)};
-  const hooks = makeHooks({list: () => all('hook'), nameOf, linkTo: link || (baseUrl ? id => `${baseUrl}/#p-${id}` : null), delayMs: Number(env.FOLIO_HOOK_DELAY_MS) || 20000, request});
+  // Never dispatch a queued payload whose current, public projection no longer matches.
+  function eventVisible(ev) {
+    const col = {page:'pages', row:'rows', comment:'comments'}[ev.type];
+    const now = describe(col,ev.id,ws.project(col,ev.id,store.get(col,ev.id)),ev.by);
+    return !!now && ['event','title','page','database'].every(k => now[k] === ev[k]);
+  }
+  const hooks = makeHooks({list: () => all('hook'), nameOf, allowed: eventVisible, linkTo: link || (baseUrl ? id => `${baseUrl}/#p-${id}` : null), delayMs: Number(env.FOLIO_HOOK_DELAY_MS) || 20000, request});
   // Limits are shared by every workspace's connections, so more workspaces do not mean more tries for a caller.
   const limits = sharedLimits || makeLimits(); const limited = (key, max, windowMs) => limits.hit(key, max, windowMs);
   const needDb = id => {const d = ws.database(String(id || '')); if (!d) throw err(400, 'Choose a database.'); return d};
 
   async function syncCalendar(imp) {
     try {
+      if (!ws.database(imp.db)) throw err(404,'Database unavailable.');
       const r = await request(imp.url, {maxBytes: 3145728});
+      if (!ws.database(imp.db)) throw err(404,'Database unavailable.');
       if (r.status !== 200) throw new Error(`The calendar address answered ${r.status}.`);
       const res = applyEvents(ws, imp, parseICS(r.body.toString('utf8'), tz));
       patch(imp, {last: Date.now(), error: null, count: res.total}); return res;
@@ -57,7 +65,7 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
   const timer = setInterval(() => {for (const imp of all('ics')) syncCalendar(imp).catch(() => {})}, everyMs); timer.unref?.();
 
   // What the settings screen may know about a connection: never its secret.
-  const view = c => ({id: c.id, kind: c.kind, created: c.created, name: c.name || null, db: c.db || null, dbTitle: c.db ? ws.database(c.db)?.title || '(deleted)' : null,
+  const view = c => ({id: c.id, kind: c.kind, created: c.created, name: c.name || null, db: c.db && ws.database(c.db) ? c.db : null, dbTitle: c.db ? ws.database(c.db)?.title || '(unavailable)' : null,
     ...(c.kind === 'ics' ? {host: (() => {try {return new URL(c.url).host} catch {return ''}})(), last: c.last || null, error: c.error || null, count: c.count ?? null} : {}),
     ...(c.kind === 'hook' ? {type: c.type, host: (() => {try {return new URL(c.url).host} catch {return ''}})(), events: c.events} : {}),
     ...(c.kind === 'token' ? {role: c.role, lastUsed: c.lastUsed || null} : {})});
@@ -117,7 +125,7 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
       if (limited('cal/' + ip, 120, 6e5)) throw err(429, 'Too many requests.');
       const feed = one(sha(k[1]).slice(0, 24), 'feed'); const d = feed && ws.database(feed.db); if (!d) throw err(404, 'Not found.');
       const body = toICS(feed.name || d.title || 'Folio', ws.rows(d.id, 0), dateProp(d.sources[0]?.schema));
-      res.writeHead(200, {'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=300', 'Content-Length': Buffer.byteLength(body)}); res.end(m === 'HEAD' ? undefined : body); return true;
+      res.writeHead(200, {'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, no-store', 'Content-Length': Buffer.byteLength(body)}); res.end(m === 'HEAD' ? undefined : body); return true;
     }
     k = p.match(/^\/hooks\/github\/([A-Za-z0-9_-]{8,40})$/);
     if (k && m === 'POST') {
@@ -172,5 +180,5 @@ export function makeIntegrations({store, seedDir, publish, nameOf, env = process
     throw err(404, 'Not found.');
   }
 
-  return {admin, outside, onChange: hooks.onChange, syncCalendar, workspace: ws, ids: () => q('SELECT id FROM integrations').all().map(r => r.id), close() {clearInterval(timer); if (!sharedLimits) limits.close(); hooks.close()}};
+  return {admin, outside, onChange: (col,id,data,by) => {if (['pages','rows','comments'].includes(col)) hooks.onChange(col,id,ws.project(col,id,data),by)}, syncCalendar, workspace: ws, ids: () => q('SELECT id FROM integrations').all().map(r => r.id), close() {clearInterval(timer); if (!sharedLimits) limits.close(); hooks.close()}};
 }

@@ -25,9 +25,10 @@ export const sign = (secret, body) => 'sha256=' + createHmac('sha256', secret).u
 
 // A delivery that fails (the service is down, a network hiccup) is tried again after 30 seconds and after 5 minutes.
 // linkTo(id): the address that opens a page or row in the app (null: no links).
-export function makeHooks({list, nameOf, baseUrl, linkTo = baseUrl ? id => `${baseUrl}/#p-${id}` : null, delayMs = 20000, retryMs = [30000, 300000], request = safeRequest}) {
+export function makeHooks({list, nameOf, allowed = () => true, baseUrl, linkTo = baseUrl ? id => `${baseUrl}/#p-${id}` : null, delayMs = 20000, retryMs = [30000, 300000], request = safeRequest}) {
   const timers = new Map(), retries = new Set();
   function attempt(hook, ev, n = 0) {
+    if (!allowed(ev)) return;
     deliver(hook, ev).then(err => {
       if (!err) return;
       if (n >= retryMs.length) return console.error('[hook]', hook.id, 'gave up:', err);
@@ -46,7 +47,7 @@ export function makeHooks({list, nameOf, baseUrl, linkTo = baseUrl ? id => `${ba
     deliver,
     // Typing saves a page many times a minute; one notification per item is sent once it has been quiet.
     onChange(col, id, data, userId) {
-      const ev = describe(col, id, data, nameOf(userId)); if (!ev) return;
+      const ev = describe(col, id, data, nameOf(userId)); if (!ev || !allowed(ev)) return;
       for (const hook of list()) {
         if (!hook.events.includes(ev.type)) continue;
         const key = hook.id + '/' + col + '/' + id; clearTimeout(timers.get(key));

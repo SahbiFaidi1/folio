@@ -9,6 +9,8 @@ import {randomBytes} from 'node:crypto';
 import {existsSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 import {readZip, writeZip} from './zip.js';
+import {sharingFor} from './sharing.js';
+import {embeddedRows} from './embedded-rows.js';
 
 const COLS = ['pages', 'dbs', 'rows', 'comments', 'library'];
 const parse = (v, dflt) => {if (typeof v !== 'string') return v ?? dflt; try {return JSON.parse(v)} catch {return dflt}};
@@ -20,35 +22,50 @@ const fail = msg => {throw Object.assign(new Error(msg), {status: 400})};
 /* ---------------- reading what a person may see ---------------- */
 function gather({store, seedDir, user}) {
   const load = n => {const f = path.join(seedDir, 'data', n); try {return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : []} catch {return []}};
-  const pages = new Map(), dbs = new Map(), rows = new Map(); const comments = [], library = [];
-  for (const p of load('pages.json')) pages.set(p.id, {...p, private: false});
-  for (const d of load('dbs.json')) {
-    dbs.set(d.id, {id: d.id, title: d.title || '', icon: d.icon || null, parent: d.parent || null, inline: !!d.inline, private: false, sources: (d.sources || []).map(s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []}))});
-    (d.sources || []).forEach((s, src) => (s.rows || []).forEach((r, i) => rows.set(r.id, {id: r.id, db: d.id, src, title: r.title || '', icon: r.icon || null, props: r.props || {}, order: i, private: false})));
-  }
-  const places = [['', false]].concat([[`data/users/${user.id}/lists/`, true]], user.role === 'owner' ? [['owner', true]] : []);
-  // A marker in the shared space means someone moved that item out of it: the imported copy is left out.
-  for (const [prefix, priv] of places) {
+  const sharing = sharingFor(store, seedDir);
+  const maps = () => Object.fromEntries(COLS.map(c => [c, new Map()]));
+  const out = maps();
+  const source = s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []});
+  const places = ['', `data/users/${user.id}/lists/`, ...(user.role === 'owner' ? ['owner'] : [])];
+  for (const prefix of places) {
+    const scope = maps(), {pages, dbs, rows, comments, library} = scope;
+    if (!prefix) {
+      for (const {prev, by, ...p} of load('pages.json')) pages.set(p.id, p);
+      for (const d of load('dbs.json')) {
+        dbs.set(d.id, {id: d.id, title: d.title || '', icon: d.icon || null, parent: d.parent || null, inline: !!d.inline, sources: (d.sources || []).map(source)});
+        (d.sources || []).forEach((s, src) => (s.rows || []).forEach((r, i) => rows.set(r.id, {id: r.id, db: d.id, src, title: r.title || '', icon: r.icon || null, props: r.props || {}, order: i})));
+      }
+    }
     for (const {id, data: o} of store.list(prefix + 'pages')) {
-      if (o.moved) {if (!priv) pages.delete(id); continue} if (o.deleted) {pages.delete(id); continue}
-      const {prev, by, ...rest} = o; pages.set(id, {...(pages.get(id) || {}), ...rest, id, private: priv});
+      if (o.moved || o.deleted) {pages.delete(id); continue}
+      const {prev, by, ...rest} = o; pages.set(id, {...pages.get(id), ...rest, id});
     }
     for (const {id, data: o} of store.list(prefix + 'dbs')) {
-      if (o.moved) {if (!priv) dbs.delete(id); continue} if (o.deleted) {dbs.delete(id); continue}
+      if (o.moved || o.deleted) {dbs.delete(id); continue}
       const base = dbs.get(id) || {sources: []}; const src = parse(o.sources, null);
-      dbs.set(id, {id, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, parent: o.parent ?? base.parent ?? null, inline: o.inline ?? base.inline ?? false, private: priv,
-        sources: (Array.isArray(src) && src.length ? src : base.sources).map(s => ({name: s.name || 'Main', schema: s.schema || {}, views: s.views || []}))});
+      for (const r of embeddedRows(id,o)) rows.set(r.id,r);
+      dbs.set(id, {id, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, parent: 'parent' in o ? o.parent : base.parent || null, inline: o.inline ?? base.inline ?? false,
+        sources: (Array.isArray(src) && src.length ? src : base.sources).map(source)});
     }
     for (const {id, data: o} of store.list(prefix + 'rows')) {
-      if (o.moved) {if (!priv) rows.delete(id); continue} if (o.deleted) {rows.delete(id); continue}
+      if (o.moved || o.deleted) {rows.delete(id); continue}
       const base = rows.get(id) || {};
-      rows.set(id, {id, db: o.db ?? base.db, src: (o.src ?? base.src ?? 0) | 0, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, props: {...(base.props || {}), ...parse(o.props, {})}, order: o.order ?? base.order ?? 0, private: priv});
+      rows.set(id, {id, db: o.db ?? base.db, src: (o.src ?? base.src ?? 0) | 0, title: o.title ?? base.title ?? '', icon: o.icon ?? base.icon ?? null, props: {...(base.props || {}), ...parse(o.props, {})}, order: o.order ?? base.order ?? 0});
     }
-    for (const {id, data: o} of store.list(prefix + 'comments')) if (!o.deleted && !o.moved) comments.push({id, page: o.page, root: o.root || null, quote: o.quote || '', text: o.text || '', name: o.name || '', at: o.at || null, resolved: !!o.resolved, private: priv});
-    for (const {id, data: o} of store.list(prefix + 'library')) if (!o.deleted && !o.moved) library.push({...o, id, private: priv});
+    for (const {id, data: o} of store.list(prefix + 'comments')) if (!o.deleted && !o.moved) comments.set(id, {id, page: o.page, root: o.root || null, quote: o.quote || '', text: o.text || '', name: o.name || '', at: o.at || null, resolved: !!o.resolved});
+    for (const {id, data: o} of store.list(prefix + 'library')) if (!o.deleted && !o.moved) library.set(id, {...o, id});
+    // Authorize the merged seed + overlay, before it can enter any zip entry. An allowed copy of
+    // selected material must stay private on import; shared records must not carry protected link labels.
+    for (const c of COLS) for (const [id, data] of scope[c]) {
+      const col = prefix + c;
+      if (!sharing.canRead(user, col, id)) continue;
+      const priv = !!prefix || sharing.restricted(col, id);
+      const visible = sharing.project(priv ? user : null, col, id, data);
+      if (visible) out[c].set(id, {...visible, private: priv});
+    }
   }
-  for (const [id, r] of rows) if (!dbs.has(r.db)) rows.delete(id);
-  return {pages, dbs, rows, comments, library};
+  for (const [id, r] of out.rows) if (!out.dbs.has(r.db)) out.rows.delete(id);
+  return {...out, comments: [...out.comments.values()], library: [...out.library.values()]};
 }
 
 /* ---------------- readable copy: Markdown and CSV ---------------- */
@@ -107,25 +124,28 @@ function readable(w, fileNames) {
 /* ---------------- export ---------------- */
 export function exportZip({store, files, dataDir, seedDir, user, name = 'Folio', now = new Date()}) {
   const w = gather({store, seedDir, user});
-  const text = JSON.stringify([...w.pages.values(), ...w.dbs.values(), ...w.rows.values(), ...w.library]);
+  const referenced = new Map();
+  for (const item of [...w.pages.values(), ...w.dbs.values(), ...w.rows.values(), ...w.comments, ...w.library]) {
+    for (const [, id] of JSON.stringify(item).matchAll(FILE_REF)) referenced.set(id, referenced.get(id) || item.private);
+  }
   const fileList = []; const fileNames = new Map();
-  for (const id of new Set([...text.matchAll(FILE_REF)].map(m => m[1]))) {
+  for (const [id, privateRef] of referenced) {
     const f = files.get(id); if (!files.mayRead(user, f)) continue;
     const disk = path.join(dataDir, 'files', id); if (!existsSync(disk)) continue;
     const fname = `${id}-${safeName(f.name)}`; fileNames.set(id, fname);
-    fileList.push({entry: {name: 'files/' + fname, data: readFileSync(disk)}, meta: {id, name: f.name, type: f.type, private: !!f.private, path: 'files/' + fname}});
+    fileList.push({entry: {name: 'files/' + fname, data: readFileSync(disk)}, meta: {id, name: f.name, type: f.type, private: !!privateRef || files.isRestricted(f), path: 'files/' + fname}});
   }
   const dbsOut = [...w.dbs.values()].map(d => ({...d, sources: d.sources.map((s, src) => ({...s, rows: [...w.rows.values()].filter(r => r.db === d.id && r.src === src).sort((a, b) => a.order - b.order).map(({id, title, icon, props, private: p}) => ({id, title, icon, props, private: p}))}))}));
   const manifest = {format: 'folio-export', version: 1, workspace: name, exportedAt: now.toISOString(), exportedBy: user.name,
     counts: {pages: w.pages.size, databases: w.dbs.size, rows: w.rows.size, comments: w.comments.length, files: fileList.length}, files: fileList.map(f => f.meta),
-    notes: 'data/ is lossless and can be imported into Folio or used as a seed folder. readable/ is a copy for other tools. Version history is not included.'};
+    notes: 'Use import to restore data/; selected and private content stays private to the importer. readable/ is a copy for other tools. Version history is not included.'};
   const entries = [
     {name: 'folio-export.json', data: JSON.stringify(manifest, null, 1)},
     {name: 'data/pages.json', data: JSON.stringify([...w.pages.values()])},
     {name: 'data/dbs.json', data: JSON.stringify(dbsOut)},
     {name: 'data/comments.json', data: JSON.stringify(w.comments)},
     {name: 'data/library.json', data: JSON.stringify(w.library)},
-    {name: 'README.txt', data: `Folio export of "${name}", ${now.toISOString().slice(0, 10)}, made by ${user.name}.\r\n\r\nIt holds the shared workspace and ${user.name}'s own private pages. Other people's private pages are never included.\r\n\r\nreadable/  Markdown pages and CSV tables, for any other tool.\r\ndata/      Folio's own format. Import this zip into Folio (Settings > Export and import) to move without losing anything.\r\nfiles/     Uploaded files.\r\n\r\nNot included: version history. Comments are in data/comments.json but are not imported again.\r\n`},
+    {name: 'README.txt', data: `Folio export of "${name}", ${now.toISOString().slice(0, 10)}, made by ${user.name}.\r\n\r\nIt holds only content ${user.name} could read at export. Selected and private items stay private when imported.\r\n\r\nreadable/  Markdown pages and CSV tables, for any other tool.\r\ndata/      Folio's own format. Import this zip into Folio (Settings > Export and import) to move without losing anything.\r\nfiles/     Uploaded files.\r\n\r\nNot included: version history. Comments are in data/comments.json but are not imported again.\r\n`},
     ...readable(w, fileNames), ...fileList.map(f => f.entry),
   ];
   return {zip: writeZip(entries), counts: manifest.counts};
@@ -165,9 +185,17 @@ function importFolio(entries, ctx) {
   const idRe = longIds.length ? new RegExp(`(?<![A-Za-z0-9_-])(${longIds.map(s => s.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('|')})(?![A-Za-z0-9_-])`, 'g') : null;
   const remap = s => {let t = String(s ?? ''); if (idRe) t = t.replace(idRe, m => ids.get(m)); return t.replace(FILE_REF, (m, f) => fileMap.has(f) ? 'files/' + fileMap.get(f) : m)};
   const remapJ = v => JSON.parse(remap(JSON.stringify(v ?? null)));
-  const isPriv = it => into === 'private' || !!it.private;
-  const loc = new Map(); pages.forEach(p => loc.set(p.id, isPriv(p))); dbs.forEach(d => loc.set(d.id, isPriv(d)));
-  const rowOf = new Map(); for (const d of dbs) (d.sources || []).forEach(s => (s.rows || []).forEach(r => {rowOf.set(r.id, d); loc.set(r.id, loc.get(d.id) || isPriv(r))}));
+  // Keep the tightest placement across both representations of a row and through all descendants,
+  // even if an older archive marked only the root. Do not reuse member ids in another workspace.
+  const loc = new Map(), children = new Map(), rowOf = new Map();
+  const place = (it, parent) => {
+    loc.set(it.id, loc.get(it.id) || into === 'private' || !!it.private);
+    if (parent) {if (!children.has(parent)) children.set(parent, []); children.get(parent).push(it.id)}
+  };
+  pages.forEach(p => place(p, p.parent));
+  for (const d of dbs) {place(d, d.parent); for (const s of d.sources || []) for (const r of s.rows || []) {rowOf.set(r.id, d); place(r, d.id)}}
+  const todo = [...loc.keys()].filter(id => loc.get(id));
+  while (todo.length) for (const child of children.get(todo.pop()) || []) if (!loc.get(child)) {loc.set(child, true); todo.push(child)}
   // A parent is kept only if it came along and sits in the same place; otherwise the item goes under the import page.
   const parentFor = (it, priv) => {const p = it.parent; return p && ids.has(p) && loc.get(p) === priv && p !== it.id ? ids.get(p) : W.root(priv)};
   for (const d of dbs) {
