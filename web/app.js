@@ -330,6 +330,7 @@ function treeItem(id, d) {
   return h;
 }
 function drawTree() {
+  if (typeof updInbox === 'function') updInbox();
   const favs = S.favs.filter(id => kindOf(id) && !gone(id));
   const sec = (t, add) => `<div class="sec">${t}${add ? `<button class="sadd" data-a="${add}" title="New page">＋</button>` : ''}</div>`;
   const item = (ic, t, a) => `<div class="ti sx" style="--d:0" data-a="${a}"><span class="ib"><span class="ic">${ic}</span></span><span class="tt">${esc(t)}</span></div>`;
@@ -2108,7 +2109,35 @@ $('#bSearch').onclick = openSearch; $('#bHome').onclick = () => go('');
 $('#bLib').onclick = () => {location.hash = 'library/teamspaces'};
 $('#bChat').onclick = () => openAi(); $('#bCal').onclick = e => {e.stopPropagation(); calMenu(e.currentTarget)};
 $('#bCollapse').onclick = () => $('#app').classList.add('nosb');
-$('#bInbox').onclick = e => {e.stopPropagation(); const list = [...S.comments.values()].filter(c => !c.deleted && !c.moved && c.page && kindOf(c.page) && c.by !== S.me).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 12); openPop(e.currentTarget, `<div class="ph">Inbox</div>${list.length ? list.map(c => `<button class="opt" data-go="${c.page}"><span>${esc(iconOf(c.page))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(titleOf(c.page))}: ${esc(String(c.text || '').slice(0, 60))}</span></button>`).join('') : '<div class="hint" style="padding:6px 10px">No new comments from others.</div>'}`); pop.onclick = ev => {const b = ev.target.closest('[data-go]'); if (b) {closePop(); go(b.dataset.go)}}};
+// Inbox: comments that @mention you or answer a thread you wrote in, and pages that mention you. Built from what you
+// can already open, so it never shows anything you cannot see. Read marks stay on this device.
+const INBOX = {read: new Set(LS.get('inboxRead', [])), since: LS.get('inboxSince', 0) || (() => {const t = Date.now(); LS.set('inboxSince', t); return t})()};
+function inboxItems() {
+  if (!S.me) return [];
+  const me = S.me, myName = String(S.myName || S.users?.[me] || '').trim(), out = [];
+  const nameRe = myName ? new RegExp('(^|[^\\p{L}])@' + myName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}])', 'iu') : null;
+  const all = [...S.comments.values()].filter(c => !c.deleted && !c.moved && c.page && kindOf(c.page));
+  const mine = new Set(all.filter(c => c.by === me).map(c => c.root || c.id));
+  for (const c of all) {
+    if (c.by === me) continue;
+    const text = String(c.text || ''); const tagged = (nameRe && nameRe.test(text)) || text.includes('user://' + me);
+    const reply = c.root && mine.has(c.root);
+    if (tagged || reply) out.push({id: 'c:' + c.id, page: c.page, at: c.at || 0, who: c.name || userName(c.by), what: tagged ? 'mentioned you' : 'replied', text: text.replace(/<[^>]+>/g, '').slice(0, 90)});
+  }
+  for (const id of allIds()) {
+    const p = page(id); if (!p || p.deleted || gone(id) || !p.content || p.by === me) continue;
+    if (String(p.content).includes('user://' + me)) out.push({id: 'p:' + id + ':' + (p.updatedAt || 0), page: id, at: p.updatedAt || 0, who: userName(p.by), what: 'mentioned you in the page', text: ''});
+  }
+  return out.sort((a, b) => b.at - a.at).slice(0, 60);
+}
+const unread = x => !INBOX.read.has(x.id) && x.at > INBOX.since - 14 * 864e5;
+function updInbox() {clearTimeout(updInbox.t); updInbox.t = setTimeout(() => {const n = inboxItems().filter(unread).length; const el = $('#inboxN'); if (el) {el.hidden = !n; el.textContent = n > 9 ? '9+' : n}}, 400)}
+function markRead(ids) {for (const id of ids) INBOX.read.add(id); LS.set('inboxRead', [...INBOX.read].slice(-500)); updInbox()}
+$('#bInbox').onclick = e => {
+  e.stopPropagation(); const list = inboxItems(); const n = list.filter(unread).length;
+  openPop(e.currentTarget, `<div class="ph">Inbox${n ? ` · ${n} new` : ''}</div>${list.length ? list.map(x => `<button class="opt inb${unread(x) ? ' new' : ''}" data-go="${x.page}" data-id="${esc(x.id)}"><span>${esc(iconOf(x.page))}</span><span class="inbt"><b>${esc(x.who)}</b> ${esc(x.what)} · ${esc(titleOf(x.page))}${x.text ? `<br><span class="hint">${esc(x.text)}</span>` : ''}</span></button>`).join('') + (n ? '<button class="opt" data-all="1">✓ Mark all as read</button>' : '') : '<div class="hint" style="padding:6px 10px">Nothing new. Mentions of you and replies to your comments show up here.</div>'}`);
+  pop.onclick = ev => {const b = ev.target.closest('[data-go],[data-all]'); if (!b) return; if (b.dataset.all) {markRead(list.map(x => x.id)); closePop(); return} markRead([b.dataset.id]); closePop(); go(b.dataset.go); if (b.dataset.id.startsWith('c:')) setTimeout(() => openComments(), 300)};
+};
 // A small popup asking for one line of text. Resolves to the text, or null when closed.
 function askText(anchor, label, value, action) {
   return new Promise(res => {
