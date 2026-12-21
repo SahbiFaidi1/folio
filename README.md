@@ -5,7 +5,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 ## Features
 
 **Pages**
-- Block editor: headings, lists, to-dos, quotes, callouts, code, dividers, toggles, sub-pages
+- Block editor: headings, lists, to-dos, quotes, callouts, code, dividers, toggles, sub-pages; drag blocks, select several at once, undo and redo across blocks
 - `/` menu and Markdown-style shortcuts (`#`, `-`, `[]`, `>`, `---`)
 - Icons, covers, full width, duplicate, move, trash and restore, version history
 - Upload images, files and photo covers; files on private pages stay private
@@ -14,7 +14,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 
 **Databases**
 - Six views: table, board, list, gallery, calendar, timeline
-- Fourteen property types, sort, filter, row search, and the columns each view shows
+- Fourteen property types, sort, saved filters with several rules, grouped tables, row search, and the columns each view shows
 - Formulas that recalculate live, rollups (sum, average, count, date range and 18 more) and two-way relations ([formula reference](docs/FORMULAS.md))
 - Every row is also a page
 
@@ -29,7 +29,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - Other people's changes appear live in the page you are editing, and your cursor stays where it is
 - Several workspaces on one server, each shared by invite link, with its own people and roles: owner, member, viewer
 - Share a page with the whole workspace or selected members, or keep it private; sub-pages, databases and rows inherit access
-- Comments with replies and resolve
+- Comments with replies and resolve, and an inbox for mentions and replies
 
 **Integrations** ([setup and safety notes](docs/INTEGRATIONS.md))
 - Calendar both ways: subscribe to a database from Google, Apple or Outlook calendars, and bring any calendar's events in as rows
@@ -140,7 +140,7 @@ docs/     spec, roadmap, function map, AI and data notes
 
 ## Status
 
-Working today: everything listed under Features. Not built yet: public links, drag-and-drop of blocks, and two-factor sign-in.
+Working today: everything listed under Features. Not built yet: public links, dragging pages in the sidebar, and two-factor sign-in.
 
 - [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
 - [docs/COLLABORATION.md](docs/COLLABORATION.md): editing at the same time, and several workspaces

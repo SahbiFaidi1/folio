@@ -57,7 +57,9 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Autosave with "Saved" indicator | `changed`, `flushSave`, `savePage` | Pass |
 | Embed block: a link from 14 known services shown in place | `/embed`, `LIB.embedSrc`, `toHtml` | Pass (YouTube link added from the menu and framed); Unit (address matching). The services themselves were not loaded. |
 | Image and file upload (`/image`, `/file`), private files stay with their uploader | `server/files.js`, `uploadFor` | Unit (types, privacy, limits); Pass (uploaded picture shown as cover, image and file link) |
-| Drag a block to another position, multi-block selection, undo across blocks | | Missing |
+| Drag a block to another position (the ⋮⋮ handle) | `dragstart` / `drop` in `wireEditor`, `moveBlock` | Pass |
+| Undo / redo across blocks (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z): each command one step, caret restored; others' merged changes start a fresh history | `record`, `undoEd`, `edSnap` | Pass (typing, Enter, block delete undone and redone) |
+| Select several blocks (Shift+click, drag across blocks, Shift+Arrow), then delete, copy, cut, duplicate or drag them together | `SEL`, `selectRange`, `selKey` | Pass (three blocks selected with Shift+Arrow, deleted, restored with undo); copy, cut, duplicate Not run |
 
 ## 4. Databases
 
@@ -76,12 +78,15 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Relation settings: target database, show on the related database too (fills in earlier links) | `propSettings` | Pass |
 | Add a property (14 types) | `addProp` | Pass |
 | Column menu: sort ascending / descending, filter by this property | `colMenu` | Pass |
-| Filter, search rows | `filterPop`, toolbar search | Pass |
+| Saved filters on a view: several rules joined by and / or, conditions per property type (contains, is, is empty, before / after, > <, checked), for everyone, in every layout | `filterPop`, `ruleOk`, `viewFilter` | Pass (title-or-priority filter saved, kept after reload) |
+| Search rows | toolbar search | Pass |
+| Grouped tables: group a table view by a select, status, person or checkbox property; collapsible groups with counts; a new row in a group takes its value | `groupedTableHtml`, `groupKeys`, column menu `grp` | Pass (grouped by status, group collapsed, kept after reload) |
+| Delete a property with a preview of what uses it (formulas, rollups here and in related databases, groupings, filters); view settings cleaned in the same save. Renaming changes the label only, so nothing that uses it breaks | `propDeps`, `colMenu` | Pass (filter on the property listed and removed) |
 | Each view shows its own columns, in its own order: hide a column in one view and show it again from any column's menu; new properties show in every view | `viewSch`, `setViewProps`, `colMenu` | Pass (hidden in one view, still on the board, shown again, kept after reload) |
 | Board: drag a card to another column | drag handlers | Not run |
 | Calendar: previous / next month, today | action `mon` | Not run |
 | Ready-made databases (12) with views and example rows | `dbPick`, `library.js` | Pass (content calendar created and shown on its calendar); Unit (every database's views and rows match its properties) |
-| Grouped tables, saved multi-rule filters, hide / reorder / resize columns, rename or delete a view or property | | Missing |
+| Reorder / resize columns, rename or delete a view | | Missing |
 
 ## 5. Comments
 
@@ -90,6 +95,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Page comment, reply, resolve, show resolved, delete, open-count badge | `openComments`, `addComment`, `cpClick`, `updCmBtn` | Pass |
 | Viewer can comment but not edit | `access` in `server/store.js` | Pass |
 | Comment on selected text or on a block, `@` mention in a comment | `cpInput`, `cmMention` | Not run |
+| Inbox: comments that @mention you, replies in your threads, pages that mention you; unread count; opening marks read. Built only from what you can open | `inboxItems`, `updInbox`, `#bInbox` | Pass (mention in a comment and a page; opened, count cleared) |
 
 ## 6. Accounts, privacy, live updates
 
