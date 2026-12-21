@@ -14,7 +14,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 
 **Databases**
 - Six views: table, board, list, gallery, calendar, timeline
-- Fourteen property types, sort, filter, row search
+- Fourteen property types, sort, filter, row search, and the columns each view shows
 - Formulas that recalculate live, rollups (sum, average, count, date range and 18 more) and two-way relations ([formula reference](docs/FORMULAS.md))
 - Every row is also a page
 

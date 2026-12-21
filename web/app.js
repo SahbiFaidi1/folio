@@ -7,6 +7,7 @@
      dbs/<id>:   {title, icon, parent, inline, sources (JSON string: [{name, url, schema, views}]), deleted, updatedAt, by}
      comments/<id>: {page, root (null on a thread's first comment, else that comment's id), quote (page text the thread is about, '' = whole page), text, by, name, at, resolved, deleted}
      A schema property may carry label (display name) and hidden (deleted from views; data kept).
+     A view may carry props: the columns it shows, in order (as Notion's "Properties" of a view). Without it, every column shows.
 */
 {
 const $ = s => document.querySelector(s);
@@ -831,18 +832,26 @@ function mountDb(el, dbId, opt) {
     if (st.q) {const q = st.q.toLowerCase(); rows = rows.filter(r => (r.title + ' ' + JSON.stringify(r.props)).toLowerCase().includes(q))}
     if (st.sort) {const {p, dir} = st.sort; const key = r => {const x = p === '__title' ? r.title : plainValue(r, p, sch[p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : x}; rows = rows.slice().sort((a, b) => {const x = key(a), y = key(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * dir})}
     const held = seedDb(dbId)?.sources?.[st.src]?.rows?.length; const total = held != null && src.total > held ? ` · snapshot holds ${held} of ${src.total} rows from the import` : '';
-    const type = view.type || 'table';
-    if (type === 'board') body.innerHTML = boardHtml(dbId, rows, sch, view);
-    else if (type === 'gallery') body.innerHTML = galleryHtml(rows, sch);
-    else if (type === 'list') body.innerHTML = listHtml(rows, sch);
+    const type = view.type || 'table'; const vsch = viewSch(sch, view);
+    if (type === 'board') body.innerHTML = boardHtml(dbId, rows, vsch, view);
+    else if (type === 'gallery') body.innerHTML = galleryHtml(rows, vsch);
+    else if (type === 'list') body.innerHTML = listHtml(rows, vsch);
     else if (type === 'timeline') body.innerHTML = tlHtml(dbId, rows, sch, st);
     else if (type === 'calendar') body.innerHTML = calHtml(dbId, rows, sch, st);
-    else body.innerHTML = tableHtml(dbId, rows, sch);
+    else body.innerHTML = tableHtml(dbId, rows, vsch);
     body.insertAdjacentHTML('beforeend', `<div class="cnt">${rows.length} rows${esc(total)}</div>`);
     M.rows = rows; M.sch = sch;
   };
   M.draw = draw; M.drawTabs = drawTabs; mounted.push(M); el.__m = M;
   drawTabs(); draw();
+}
+// The schema as one view shows it: its columns in the view's order; the others marked hidden (still there for grouping).
+function viewSch(sch, view) {
+  if (!Array.isArray(view?.props)) return sch;
+  const out = {}; for (const [n, s] of Object.entries(sch)) if (s.type === 'title') out[n] = s;
+  for (const n of view.props) if (sch[n] && !out[n]) out[n] = sch[n];
+  for (const [n, s] of Object.entries(sch)) if (!out[n]) out[n] = {...s, hidden: true};
+  return out;
 }
 function visibleProps(sch) {const e = Object.entries(sch).filter(([, s]) => !s.hidden); const t = e.filter(([, s]) => s.type === 'title'); return [...t, ...e.filter(([, s]) => s.type !== 'title')]}
 function tableHtml(dbId, rows, sch) {
@@ -852,7 +861,7 @@ function tableHtml(dbId, rows, sch) {
     rows.map(r => `<tr>${cols.map(([n, s]) => s.type === 'title' ? `<td class="tc"><div class="pv" data-a="pv" data-row="${r.id}" data-prop="${esc(n)}"><span>${esc(cleanIcon(r.icon) ? cleanIcon(r.icon) + ' ' : '')}${esc(r.title) || '<span class="empty">Untitled</span>'}</span><button class="open" data-nav="${r.id}">⤢ Open</button><button class="open" data-a="rowmenu" data-row="${r.id}" aria-label="Row options">⋯</button></div></td>` : `<td>${cell(r, n, s)}</td>`).join('')}</tr>`).join('')
   }</tbody></table></div><button class="addrow" data-a="addrow" data-db="${dbId}">＋ New row</button>`;
 }
-const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
+const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch).filter(([, s]) => !s.hidden); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
 const cardProps = (r, sch, skip) => Object.entries(sch).filter(([n, s]) => s.type !== 'title' && !s.hidden && n !== skip).map(([n, s]) => shown(r, n, s)).filter(Boolean).slice(0, 4).map(h => `<div class="cp">${h}</div>`).join('');
 function boardHtml(dbId, rows, sch, view) {
   const g = groupProp(sch, view); if (!g) return '<p class="hint">Add a select or status property to group this board.</p>' + tableHtml(dbId, rows, sch);
@@ -1086,7 +1095,7 @@ function history(anchor, id) {
 function addProp(anchor, dbId) {
   const st = vsOf(dbId);
   openPop(anchor, `<div class="ph">New property</div><input type="text" id="np" placeholder="Name" aria-label="Property name"><select id="nt" aria-label="Type" style="margin-top:6px">${['text', 'number', 'select', 'multi_select', 'status', 'date', 'person', 'checkbox', 'url', 'email', 'phone_number', 'relation', 'formula', 'rollup'].map(t => `<option>${t}</option>`).join('')}</select><button class="btn pri" id="nok" style="margin-top:8px;width:100%">Add</button>`);
-  pop.querySelector('#nok').onclick = () => {const n = pop.querySelector('#np').value.trim(), t = pop.querySelector('#nt').value; if (!n) return; if (dbMeta(dbId).sources[st.src].schema[n]) {toast('A property with that name already exists'); return} saveDb(dbId, x => {x.sources[st.src].schema[n] = {type: t, options: /select|status/.test(t) ? [] : undefined, target: t === 'relation' ? dbId : undefined}}); closePop(); if (/^(formula|rollup|relation)$/.test(t)) setTimeout(() => propSettings([...document.querySelectorAll(`th[data-db="${dbId}"]`)].find(th => th.dataset.p === n) || (anchor.isConnected ? anchor : document.querySelector(`.dbw [data-db="${dbId}"]`) || anchor), dbId, n), 60)};
+  pop.querySelector('#nok').onclick = () => {const n = pop.querySelector('#np').value.trim(), t = pop.querySelector('#nt').value; if (!n) return; if (dbMeta(dbId).sources[st.src].schema[n]) {toast('A property with that name already exists'); return} saveDb(dbId, x => {x.sources[st.src].schema[n] = {type: t, options: /select|status/.test(t) ? [] : undefined, target: t === 'relation' ? dbId : undefined}; for (const v of x.sources[st.src].views || []) if (Array.isArray(v.props)) v.props.push(n)}); closePop(); if (/^(formula|rollup|relation)$/.test(t)) setTimeout(() => propSettings([...document.querySelectorAll(`th[data-db="${dbId}"]`)].find(th => th.dataset.p === n) || (anchor.isConnected ? anchor : document.querySelector(`.dbw [data-db="${dbId}"]`) || anchor), dbId, n), 60)};
 }
 function addView(anchor, dbId) {
   const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema;
@@ -1792,13 +1801,26 @@ function propSettings(anchor, dbId, key) {
     };
   }
 }
+// Columns of the open view: which it hides (that the database still has), and changing which it shows.
+function curView(dbId) {const st = vsOf(dbId); const vv = dbMeta(dbId).sources[st.src].views || []; return {st, i: Math.min(st.v, Math.max(vv.length - 1, 0)), view: vv[st.v] || vv[0]}}
+function hiddenHere(dbId) {
+  const {st, view} = curView(dbId); const sch = dbMeta(dbId).sources[st.src].schema;
+  return Array.isArray(view?.props) ? Object.keys(sch).filter(n => sch[n].type !== 'title' && !sch[n].hidden && !view.props.includes(n)) : [];
+}
+function setViewProps(dbId, fn) {
+  const {st, i} = curView(dbId);
+  saveDb(dbId, d => {const src = d.sources[st.src]; if (!src.views?.length) src.views = [{name: 'Table', type: 'table'}]; const v = src.views[i] || src.views[0];
+    const all = Object.keys(src.schema).filter(n => src.schema[n].type !== 'title' && !src.schema[n].hidden);
+    v.props = fn(Array.isArray(v.props) ? v.props.filter(n => src.schema[n]) : all)});
+}
 function colMenu(anchor, dbId, p) {
   const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const isT = p === '__title'; const key = isT ? Object.keys(sch).find(k => sch[k].type === 'title') : p; const s = sch[key] || {type: 'title'};
-  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${({formula: '<button class="opt" data-x="cfg">ƒ Edit formula</button>', rollup: '<button class="opt" data-x="cfg">⚙ Edit rollup</button>', relation: '<button class="opt" data-x="cfg">⚙ Relation settings</button>'})[s.type] || (isT || /^(files|created_time|last_edited_time|created_by|last_edited_by)$/.test(s.type) ? '' : '<button class="opt" data-x="tofx">ƒ Turn into formula</button>')}${isT ? '' : '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
+  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${({formula: '<button class="opt" data-x="cfg">ƒ Edit formula</button>', rollup: '<button class="opt" data-x="cfg">⚙ Edit rollup</button>', relation: '<button class="opt" data-x="cfg">⚙ Relation settings</button>'})[s.type] || (isT || /^(files|created_time|last_edited_time|created_by|last_edited_by)$/.test(s.type) ? '' : '<button class="opt" data-x="tofx">ƒ Turn into formula</button>')}${isT ? '' : '<button class="opt" data-x="vhide">◌ Hide in this view</button>' + hiddenHere(dbId).map(n => `<button class="opt" data-x="vshow" data-n="${esc(n)}">◉ Show “${esc(label(n, sch[n]))}”</button>`).join('') + '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
   const inp = pop.querySelector('#cn'); const rename = () => {const v = inp.value.trim(); if (v && key && v !== label(key, s)) saveDb(dbId, x => {x.sources[st.src].schema[key].label = v})};
   inp.onkeydown = e => {if (e.key === 'Enter') {rename(); closePop()}}; pop.onclose = rename;
   pop.onclick = e => {const o = e.target.closest('[data-x]'); if (!o) return; const x = o.dataset.x; pop.onclick = null; closePop();
     if (x === 'cfg') {propSettings(anchor, dbId, key); return}
+    if (x === 'vhide' || x === 'vshow') {setViewProps(dbId, list => x === 'vhide' ? list.filter(n => n !== key) : [...list, o.dataset.n]); return}
     // The stored values stay and show until a formula is saved, so an imported column can be made live without losing anything.
     if (x === 'tofx') {saveDb(dbId, d => {const c = d.sources[st.src].schema[key]; d.sources[st.src].schema[key] = {type: 'formula', ...(c.label ? {label: c.label} : {}), was: c.type}}); setTimeout(() => propSettings([...document.querySelectorAll(`th[data-db="${dbId}"]`)].find(th => th.dataset.p === key) || anchor, dbId, key), 60); return}
     if (x === 'asc' || x === 'desc') st.sort = {p, dir: x === 'asc' ? 1 : -1}; if (x === 'nosort') st.sort = null;

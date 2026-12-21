@@ -77,6 +77,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Add a property (14 types) | `addProp` | Pass |
 | Column menu: sort ascending / descending, filter by this property | `colMenu` | Pass |
 | Filter, search rows | `filterPop`, toolbar search | Pass |
+| Each view shows its own columns, in its own order: hide a column in one view and show it again from any column's menu; new properties show in every view | `viewSch`, `setViewProps`, `colMenu` | Pass (hidden in one view, still on the board, shown again, kept after reload) |
 | Board: drag a card to another column | drag handlers | Not run |
 | Calendar: previous / next month, today | action `mon` | Not run |
 | Ready-made databases (12) with views and example rows | `dbPick`, `library.js` | Pass (content calendar created and shown on its calendar); Unit (every database's views and rows match its properties) |
