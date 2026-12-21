@@ -821,13 +821,13 @@ function mountDb(el, dbId, opt) {
     const mm = dbMeta(dbId); const vv = views(); if (st.v >= vv.length) st.v = 0;
     tabs.innerHTML = (mm.sources.length > 1 ? `<select data-a="src" aria-label="Data source">${mm.sources.map((s, i) => `<option value="${i}"${i === st.src ? ' selected' : ''}>${esc(s.name || 'Source ' + (i + 1))}</option>`).join('')}</select>` : '') +
       vv.map((x, i) => `<button class="${i === st.v ? 'on' : ''}" data-a="view" data-db="${dbId}" data-v="${i}">${({board: '▥', list: '☰', gallery: '▦', calendar: '▣', timeline: '⇥', chart: '◔'}[x.type] || '⊞')} ${esc(x.name || x.type)}</button>`).join('') +
-      `<div class="dtools"><button class="btn${st.f && st.f.q ? ' on' : ''}" data-a="filter" data-db="${dbId}">${st.f && st.f.q ? '⚲ ' + esc(st.f.q) : 'Filter'}</button> <input type="search" placeholder="🔍 Search" value="${esc(st.q)}" aria-label="Search rows"><button class="btn pri" data-a="addrow" data-db="${dbId}">New</button></div>`;
+      `<div class="dtools"><button class="btn${(st.f && st.f.q) || vv[st.v]?.filter?.rules?.length ? ' on' : ''}" data-a="filter" data-db="${dbId}">${vv[st.v]?.filter?.rules?.length ? '⚲ ' + vv[st.v].filter.rules.length + (vv[st.v].filter.rules.length > 1 ? ' filters' : ' filter') : st.f && st.f.q ? '⚲ ' + esc(st.f.q) : 'Filter'}</button> <input type="search" placeholder="🔍 Search" value="${esc(st.q)}" aria-label="Search rows"><button class="btn pri" data-a="addrow" data-db="${dbId}">New</button></div>`;
     const q = tabs.querySelector('input'); q.addEventListener('input', () => {st.q = q.value; draw()});
     tabs.querySelector('select')?.addEventListener('change', e => {st.src = +e.target.value; st.v = 0; drawTabs(); draw()});
   };
   const draw = () => {
     const mm = dbMeta(dbId); if (!mm) return; const src = mm.sources?.[st.src] || {schema: {}}; const sch = src.schema || {}; const vv = views(); const view = vv[st.v] || vv[0];
-    let rows = rowsOf(dbId, st.src);
+    let rows = viewFilter(rowsOf(dbId, st.src), view, sch);
     if (st.f && st.f.q) {const q = st.f.q.toLowerCase(); const val = r => {if (st.f.p === '__any') return r.title + ' ' + JSON.stringify(r.props) + ' ' + Object.entries(sch).filter(([, s]) => isLive(s)).map(([n, s]) => plainValue(r, n, s)).join(' '); if (st.f.p === '__title') return r.title; const x = plainValue(r, st.f.p, sch[st.f.p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : String(x)}; rows = rows.filter(r => String(val(r) || '').toLowerCase().includes(q))}
     if (st.q) {const q = st.q.toLowerCase(); rows = rows.filter(r => (r.title + ' ' + JSON.stringify(r.props)).toLowerCase().includes(q))}
     if (st.sort) {const {p, dir} = st.sort; const key = r => {const x = p === '__title' ? r.title : plainValue(r, p, sch[p]); return x == null ? '' : typeof x === 'object' ? JSON.stringify(x) : x}; rows = rows.slice().sort((a, b) => {const x = key(a), y = key(b); return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * dir})}
@@ -838,7 +838,7 @@ function mountDb(el, dbId, opt) {
     else if (type === 'list') body.innerHTML = listHtml(rows, vsch);
     else if (type === 'timeline') body.innerHTML = tlHtml(dbId, rows, sch, st);
     else if (type === 'calendar') body.innerHTML = calHtml(dbId, rows, sch, st);
-    else body.innerHTML = tableHtml(dbId, rows, vsch);
+    else body.innerHTML = view.groupBy && sch[view.groupBy] ? groupedTableHtml(dbId, rows, vsch, view, sch) : tableHtml(dbId, rows, vsch);
     body.insertAdjacentHTML('beforeend', `<div class="cnt">${rows.length} rows${esc(total)}</div>`);
     M.rows = rows; M.sch = sch;
   };
@@ -862,6 +862,27 @@ function tableHtml(dbId, rows, sch) {
   return `<div class="tbl"><table><thead><tr>${cols.map(([n, s]) => `<th data-a="colmenu" data-db="${dbId}" data-p="${esc(s.type === 'title' ? '__title' : n)}"><span class="ti2">${typeIcon(s.type)}</span>${esc(label(n, s))}${arrow(s.type === 'title' ? '__title' : n)}</th>`).join('')}</tr></thead><tbody>${
     rows.map(r => `<tr>${cols.map(([n, s]) => s.type === 'title' ? `<td class="tc"><div class="pv" data-a="pv" data-row="${r.id}" data-prop="${esc(n)}"><span>${esc(cleanIcon(r.icon) ? cleanIcon(r.icon) + ' ' : '')}${esc(r.title) || '<span class="empty">Untitled</span>'}</span><button class="open" data-nav="${r.id}">⤢ Open</button><button class="open" data-a="rowmenu" data-row="${r.id}" aria-label="Row options">⋯</button></div></td>` : `<td>${cell(r, n, s)}</td>`).join('')}</tr>`).join('')
   }</tbody></table></div><button class="addrow" data-a="addrow" data-db="${dbId}">＋ New row</button>`;
+}
+// A table view grouped by one property: a collapsible section per value, empty values last.
+function groupKeys(r, g, s) {
+  const v = plainValue(r, g, s);
+  if (s.type === 'checkbox') return [isYes(v) ? 'Checked' : 'Unchecked'];
+  const arr = (Array.isArray(v) ? v : v == null || v === '' ? [] : [v]).map(x => /^(person|people)$/.test(s.type) ? userName(x) : x && typeof x === 'object' ? String(x.start || x.name || JSON.stringify(x)) : String(x));
+  return arr.length ? arr : [''];
+}
+function groupedTableHtml(dbId, rows, vsch, view, sch) {
+  const g = view.groupBy, s = sch[g]; const st = vsOf(dbId); const shut = new Set((st.closed || {})[st.v] || []);
+  const groups = new Map(); for (const o of s.options || []) groups.set(o.name, []);
+  for (const r of rows) for (const k of groupKeys(r, g, s)) {if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r)}
+  if (groups.has('')) {const e = groups.get(''); groups.delete(''); groups.set('', e)}
+  const parts = [...groups].filter(([, list]) => list.length);
+  if (!parts.length) return tableHtml(dbId, rows, vsch);
+  return parts.map(([k, list]) => {
+    const head = k === '' ? `<span class="empty">No ${esc(label(g, s))}</span>` : /^(select|status|multi_select)$/.test(s.type) ? fmt(s.type === 'multi_select' ? [k] : k, s) : esc(k);
+    let t = shut.has(k) ? '' : tableHtml(dbId, list, vsch);
+    if (k && /^(select|status)$/.test(s.type)) t = t.replace(`data-a="addrow" data-db="${dbId}"`, `data-a="addrow" data-db="${dbId}" data-gp="${esc(g)}" data-gv="${esc(k)}"`);
+    return `<div class="tgrp"><button class="tgh" data-a="grptog" data-db="${dbId}" data-k="${esc(k)}" aria-expanded="${!shut.has(k)}">${shut.has(k) ? '▸' : '▾'} ${head} <span class="hint">${list.length}</span></button>${t}</div>`;
+  }).join('');
 }
 const groupProp = (sch, view) => {if (view.groupBy && sch[view.groupBy]) return view.groupBy; const e = Object.entries(sch).filter(([, s]) => !s.hidden || s.vhidden); return (e.find(([, s]) => s.type === 'status') || e.find(([, s]) => s.type === 'select') || [])[0]};
 const cardProps = (r, sch, skip) => Object.entries(sch).filter(([n, s]) => s.type !== 'title' && !s.hidden && n !== skip).map(([n, s]) => shown(r, n, s)).filter(Boolean).slice(0, 4).map(h => `<div class="cp">${h}</div>`).join('');
@@ -1816,9 +1837,27 @@ function setViewProps(dbId, fn) {
     const all = Object.keys(src.schema).filter(n => src.schema[n].type !== 'title' && !src.schema[n].hidden);
     v.props = fn(Array.isArray(v.props) ? v.props.filter(n => src.schema[n]) : all)});
 }
+// What would break or change if a property went away: formulas, rollups here and in related databases, view settings.
+function propDeps(dbId, src, key) {
+  const s = dbMeta(dbId).sources[src]; const lab = label(key, s.schema[key]); const out = [];
+  const refs = ex => typeof ex === 'string' && (ex.includes(`prop("${key}")`) || ex.includes(`prop("${lab}")`));
+  for (const [n, p] of Object.entries(s.schema)) if (n !== key && !p.hidden) {
+    if (p.type === 'formula' && refs(p.expression)) out.push(`The formula “${label(n, p)}” uses it and will show an error.`);
+    if (p.type === 'rollup' && p.relation === key) out.push(`The rollup “${label(n, p)}” reads through it and will show an error.`);
+  }
+  for (const v of s.views || []) {
+    if (v.groupBy === key) out.push(`The view “${v.name || v.type}” is grouped by it; the grouping is removed.`);
+    if (v.filter?.rules?.some(f => f.p === key)) out.push(`The view “${v.name || v.type}” filters on it; that rule is removed.`);
+  }
+  for (const other of allDbs()) for (const s2 of dbMeta(other).sources || []) for (const [n, p] of Object.entries(s2.schema || {})) {
+    if (p.type === 'rollup' && p.target === key && s2.schema[p.relation]?.target === dbId) out.push(`The rollup “${label(n, p)}” in “${titleOf(other)}” shows it and will show an error.`);
+  }
+  if (s.schema[key]?.type === 'relation' && s.schema[key]?.twoWay) out.push(`The other side of this relation (“${s.schema[key].twoWay}”) stays, but no longer updates.`);
+  return out;
+}
 function colMenu(anchor, dbId, p) {
   const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const isT = p === '__title'; const key = isT ? Object.keys(sch).find(k => sch[k].type === 'title') : p; const s = sch[key] || {type: 'title'};
-  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${({formula: '<button class="opt" data-x="cfg">ƒ Edit formula</button>', rollup: '<button class="opt" data-x="cfg">⚙ Edit rollup</button>', relation: '<button class="opt" data-x="cfg">⚙ Relation settings</button>'})[s.type] || (isT || /^(files|created_time|last_edited_time|created_by|last_edited_by)$/.test(s.type) ? '' : '<button class="opt" data-x="tofx">ƒ Turn into formula</button>')}${isT ? '' : '<button class="opt" data-x="vhide">◌ Hide in this view</button>' + hiddenHere(dbId).map(n => `<button class="opt" data-x="vshow" data-n="${esc(n)}">◉ Show “${esc(label(n, sch[n]))}”</button>`).join('') + '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
+  openPop(anchor, `<input type="text" id="cn" value="${esc(label(key || 'Name', s))}" aria-label="Property name"><div class="ph">${esc(s.type.replace(/_/g, ' '))}</div><button class="opt" data-x="asc">↑ Sort ascending</button><button class="opt" data-x="desc">↓ Sort descending</button>${st.sort ? '<button class="opt" data-x="nosort">✕ Remove sort</button>' : ''}<button class="opt" data-x="filter">⚲ Filter by this property</button>${({formula: '<button class="opt" data-x="cfg">ƒ Edit formula</button>', rollup: '<button class="opt" data-x="cfg">⚙ Edit rollup</button>', relation: '<button class="opt" data-x="cfg">⚙ Relation settings</button>'})[s.type] || (isT || /^(files|created_time|last_edited_time|created_by|last_edited_by)$/.test(s.type) ? '' : '<button class="opt" data-x="tofx">ƒ Turn into formula</button>')}${isT ? '' : '<button class="opt" data-x="vhide">◌ Hide in this view</button>' + (/^(select|status|multi_select|person|people|checkbox)$/.test(s.type) && (curView(dbId).view?.type || 'table') === 'table' ? (curView(dbId).view?.groupBy === key ? '<button class="opt" data-x="ungrp">▤ Remove grouping</button>' : '<button class="opt" data-x="grp">▤ Group by this</button>') : '') + hiddenHere(dbId).map(n => `<button class="opt" data-x="vshow" data-n="${esc(n)}">◉ Show “${esc(label(n, sch[n]))}”</button>`).join('') + '<button class="opt" data-x="hide">🗑 Delete property</button>'}`);
   const inp = pop.querySelector('#cn'); const rename = () => {const v = inp.value.trim(); if (v && key && v !== label(key, s)) saveDb(dbId, x => {x.sources[st.src].schema[key].label = v})};
   inp.onkeydown = e => {if (e.key === 'Enter') {rename(); closePop()}}; pop.onclose = rename;
   pop.onclick = e => {const o = e.target.closest('[data-x]'); if (!o) return; const x = o.dataset.x; pop.onclick = null; closePop();
@@ -1827,17 +1866,89 @@ function colMenu(anchor, dbId, p) {
     // The stored values stay and show until a formula is saved, so an imported column can be made live without losing anything.
     if (x === 'tofx') {saveDb(dbId, d => {const c = d.sources[st.src].schema[key]; d.sources[st.src].schema[key] = {type: 'formula', ...(c.label ? {label: c.label} : {}), was: c.type}}); setTimeout(() => propSettings([...document.querySelectorAll(`th[data-db="${dbId}"]`)].find(th => th.dataset.p === key) || anchor, dbId, key), 60); return}
     if (x === 'asc' || x === 'desc') st.sort = {p, dir: x === 'asc' ? 1 : -1}; if (x === 'nosort') st.sort = null;
-    if (x === 'filter') {st.f = {p, q: ''}; LS.set('vs', S.vs); redrawDb(dbId); setTimeout(() => filterPop(document.querySelector(`.dbw [data-a=filter][data-db="${dbId}"]`) || anchor, dbId), 50); return}
-    if (x === 'hide') {if (confirm(`Delete the property "${label(key, s)}" from this database? Its values stay in the data and can be restored later.`)) saveDb(dbId, d => {d.sources[st.src].schema[key].hidden = true})}
+    if (x === 'filter') {setTimeout(() => filterPop(document.querySelector(`.dbw [data-a=filter][data-db="${dbId}"]`) || anchor, dbId, p), 50); return}
+    if (x === 'grp' || x === 'ungrp') {const {i} = curView(dbId); saveDb(dbId, d => {const src = d.sources[st.src]; if (!src.views?.length) src.views = [{name: 'Table', type: 'table'}]; const v = src.views[i] || src.views[0]; if (x === 'grp') v.groupBy = key; else delete v.groupBy}); setTimeout(() => redrawDb(dbId), 30); return}
+    if (x === 'hide') {
+      const deps = propDeps(dbId, st.src, key);
+      if (confirm(`Delete the property "${label(key, s)}"? Its values stay in the data and can be restored later.` + (deps.length ? '\n\nThis also affects:\n• ' + deps.join('\n• ') : '\n\nNothing else uses it.'))) saveDb(dbId, d => {
+        const src = d.sources[st.src]; src.schema[key].hidden = true;
+        for (const v of src.views || []) {
+          if (Array.isArray(v.props)) v.props = v.props.filter(n => n !== key);
+          if (v.groupBy === key) delete v.groupBy;
+          if (v.filter?.rules) {v.filter.rules = v.filter.rules.filter(f => f.p !== key); if (!v.filter.rules.length) delete v.filter}
+        }
+      });
+    }
     LS.set('vs', S.vs); redrawDb(dbId)};
 }
 const redrawDb = dbId => {for (const m of mounted) if (m.el.isConnected && m.dbId === dbId) {m.drawTabs?.(); m.draw()}};
-function filterPop(anchor, dbId) {
-  const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const f = st.f || {p: '__any', q: ''};
-  openPop(anchor, `<div class="ph">Show rows where</div><select id="fp" aria-label="Property"><option value="__any">Any property</option><option value="__title"${f.p === '__title' ? ' selected' : ''}>Title</option>${Object.entries(sch).filter(([, s]) => s.type !== 'title' && !s.hidden).map(([n, s]) => `<option value="${esc(n)}"${f.p === n ? ' selected' : ''}>${esc(label(n, s))}</option>`).join('')}</select><input type="text" id="fq" placeholder="contains…" value="${esc(f.q || '')}" aria-label="Contains" style="margin-top:6px"><div style="display:flex;gap:6px;margin-top:8px"><button class="btn pri" id="fok">Apply</button><button class="btn" id="fclr">Clear filter</button></div>`);
-  const ap = q => {st.f = q == null ? null : {p: pop.querySelector('#fp').value, q}; LS.set('vs', S.vs); closePop(); redrawDb(dbId)};
-  pop.querySelector('#fok').onclick = () => ap(pop.querySelector('#fq').value.trim()); pop.querySelector('#fclr').onclick = () => ap(null);
-  pop.querySelector('#fq').onkeydown = e => {if (e.key === 'Enter') ap(e.target.value.trim())};
+// Saved filters: view.filter = {mode: 'and' | 'or', rules: [{p, op, v}]}, applied in every layout, for everyone.
+const FOPS = {
+  text: [['contains', 'contains'], ['ncontains', 'does not contain'], ['is', 'is'], ['isnot', 'is not'], ['empty', 'is empty'], ['nempty', 'is not empty']],
+  number: [['eq', '='], ['ne', '≠'], ['gt', '>'], ['lt', '<'], ['ge', '≥'], ['le', '≤'], ['empty', 'is empty'], ['nempty', 'is not empty']],
+  date: [['is', 'is'], ['before', 'is before'], ['after', 'is after'], ['empty', 'is empty'], ['nempty', 'is not empty']],
+  checkbox: [['checked', 'is checked'], ['unchecked', 'is not checked']],
+  select: [['is', 'is'], ['isnot', 'is not'], ['empty', 'is empty'], ['nempty', 'is not empty']],
+  multi: [['contains', 'contains'], ['ncontains', 'does not contain'], ['empty', 'is empty'], ['nempty', 'is not empty']]
+};
+const fkind = s => !s ? 'text' : s.type === 'number' ? 'number' : /^(date|created_time|last_edited_time)$/.test(s.type) ? 'date' : s.type === 'checkbox' ? 'checkbox' : /^(select|status)$/.test(s.type) ? 'select' : /^(multi_select|person|people|relation)$/.test(s.type) ? 'multi' : 'text';
+const isYes = v => v === true || v === 'true' || v === '__YES__';
+function ruleOk(r, f, sch) {
+  const s = f.p === '__title' ? {type: 'title'} : sch[f.p]; const k = fkind(s);
+  let v = f.p === '__title' ? r.title : plainValue(r, f.p, s);
+  if (s && /^(person|people)$/.test(s.type)) v = (Array.isArray(v) ? v : [v]).filter(Boolean).map(userName);
+  const empty = v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !v.start);
+  if (f.op === 'empty') return k === 'checkbox' ? !isYes(v) : empty;
+  if (f.op === 'nempty') return k === 'checkbox' ? isYes(v) : !empty;
+  if (k === 'checkbox') return f.op === 'checked' ? isYes(v) : !isYes(v);
+  if (k === 'number') {if (f.v === '' || f.v == null) return true; const n = Number(v), x = Number(f.v); if (empty || Number.isNaN(n)) return false; return {eq: n === x, ne: n !== x, gt: n > x, lt: n < x, ge: n >= x, le: n <= x}[f.op] ?? true}
+  if (k === 'date') {const d = String(v && typeof v === 'object' ? v.start || '' : v || '').slice(0, 10); if (!f.v) return true; if (!d) return false; const x = String(f.v).slice(0, 10); return f.op === 'is' ? d === x : f.op === 'before' ? d < x : d > x}
+  const q = String(f.v ?? '').trim().toLowerCase(); if (!q) return true;
+  const list = Array.isArray(v) ? v.map(x => String(x && typeof x === 'object' ? x.name ?? JSON.stringify(x) : x).toLowerCase()) : null;
+  const t = list ? list.join(', ') : String(v && typeof v === 'object' ? JSON.stringify(v) : v ?? '').toLowerCase();
+  if (f.op === 'contains') return list ? list.some(x => x.includes(q)) : t.includes(q);
+  if (f.op === 'ncontains') return list ? !list.some(x => x.includes(q)) : !t.includes(q);
+  if (f.op === 'is') return list ? list.includes(q) : t === q;
+  if (f.op === 'isnot') return list ? !list.includes(q) : t !== q;
+  return true;
+}
+const viewFilter = (rows, view, sch) => {const fl = view?.filter; if (!fl?.rules?.length) return rows; return rows.filter(r => fl.mode === 'or' ? fl.rules.some(f => ruleOk(r, f, sch)) : fl.rules.every(f => ruleOk(r, f, sch)))};
+function filterPop(anchor, dbId, addP) {
+  const st = vsOf(dbId); const sch = dbMeta(dbId).sources[st.src].schema; const {i, view} = curView(dbId);
+  const fl = JSON.parse(JSON.stringify(view?.filter || {mode: 'and', rules: []}));
+  if (st.f?.q && !fl.rules.length) fl.rules.push({p: st.f.p === '__any' ? '__title' : st.f.p, op: 'contains', v: st.f.q});
+  const kindOfP = p => fkind(p === '__title' ? {type: 'title'} : sch[p]);
+  if (addP) fl.rules.push({p: addP, op: FOPS[kindOfP(addP)][0][0], v: ''});
+  if (!fl.rules.length) fl.rules.push({p: '__title', op: 'contains', v: ''});
+  const props = [['__title', 'Title'], ...Object.entries(sch).filter(([, s]) => s.type !== 'title' && !s.hidden).map(([n, s]) => [n, label(n, s)])];
+  const opts = (cur, list) => list.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  const save = filter => {
+    st.f = null; LS.set('vs', S.vs); closePop();
+    saveDb(dbId, d => {const src = d.sources[st.src]; if (!src.views?.length) src.views = [{name: 'Table', type: 'table'}]; const v = src.views[i] || src.views[0]; if (filter) v.filter = filter; else delete v.filter});
+    setTimeout(() => redrawDb(dbId), 30);
+  };
+  const draw = () => {
+    openPop(anchor, `<div class="ph">Show rows where</div>${fl.rules.map((f, k) => {
+      const kind = kindOfP(f.p); const noVal = /empty|checked/.test(f.op);
+      return `<div class="frule" data-k="${k}">${k ? `<select data-f="mode" aria-label="And or">${opts(fl.mode, [['and', 'and'], ['or', 'or']])}</select>` : '<span class="hint fwhere">Where</span>'}<select data-f="p" aria-label="Property">${opts(f.p, props)}</select><select data-f="op" aria-label="Condition">${opts(f.op, FOPS[kind])}</select>${noVal ? '' : `<input data-f="v" type="${kind === 'number' ? 'number' : kind === 'date' ? 'date' : 'text'}" value="${esc(f.v ?? '')}" aria-label="Value">`}<button class="btn" data-f="rm" title="Remove rule" aria-label="Remove rule">✕</button></div>`;
+    }).join('')}<div class="frow"><button class="btn" data-f="add">＋ Add rule</button><span style="flex:1"></span><button class="btn" data-f="clear">Clear</button><button class="btn pri" data-f="ok">Save to view</button></div><div class="hint" style="margin-top:6px">Saved filters apply to this view for everyone.</div>`);
+    pop.querySelector('input[data-f=v]')?.focus(); wire();
+  };
+  const field = e => {const row = e.target.closest?.('.frule'); return row ? [fl.rules[+row.dataset.k], e.target.dataset.f] : [null, e.target.dataset?.f]};
+  const wire = () => {
+  pop.onclose = () => {pop.oninput = pop.onchange = pop.onkeydown = null};
+  pop.oninput = e => {const [f, w] = field(e); if (f && w === 'v') f.v = e.target.value};
+  pop.onchange = e => {const [f, w] = field(e); if (!f) return; if (w === 'mode') fl.mode = e.target.value; else if (w === 'p') {f.p = e.target.value; f.op = FOPS[kindOfP(f.p)][0][0]; f.v = ''; draw()} else if (w === 'op') {f.op = e.target.value; draw()}};
+  pop.onkeydown = e => {if (e.key === 'Enter' && e.target.dataset?.f === 'v') {e.preventDefault(); pop.querySelector('[data-f=ok]').click()}};
+  pop.onclick = e => {
+    const b = e.target.closest?.('button[data-f]'); if (!b) return; const w = b.dataset.f;
+    if (w === 'rm') {fl.rules.splice(+b.closest('.frule').dataset.k, 1); if (!fl.rules.length) return save(null); draw()}
+    else if (w === 'add') {fl.rules.push({p: '__title', op: 'contains', v: ''}); draw()}
+    else if (w === 'clear') save(null);
+    else if (w === 'ok') {const rules = fl.rules.filter(f => /empty|checked/.test(f.op) || String(f.v ?? '').trim() !== ''); save(rules.length ? {mode: fl.mode, rules} : null)}
+  };
+  };
+  draw();
 }
 function rowMenu(anchor, id) {
   const r = row(id); if (!r) return;
@@ -1905,6 +2016,7 @@ document.addEventListener('click', async e => {
       case 'colmenu': colMenu(a, d.db, d.p); return;
       case 'rowmenu': rowMenu(a, d.row); return;
       case 'filter': filterPop(a, d.db); return;
+      case 'grptog': {const st = vsOf(d.db); st.closed = st.closed || {}; const l = new Set(st.closed[st.v] || []); l.has(d.k) ? l.delete(d.k) : l.add(d.k); st.closed[st.v] = [...l]; LS.set('vs', S.vs); redrawDb(d.db); return}
     }
   }
   if (nav) {e.preventDefault(); closeOv(); go(nav.dataset.nav)}
