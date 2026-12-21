@@ -365,8 +365,8 @@ function crumbs() {
   const sp = c.length ? spaceOf(c[0]) : '', lib = String(S.cur).startsWith('library'), team = sp && sp !== 'Private' && sp !== 'Shared' && spaces().includes(sp);
   $('#crumbs').innerHTML = lib ? '<a href="#library">Library</a>' : S.cur === 'trash' ? '<a>Trash</a>' : (team ? `<a href="#library/teamspaces"><span class="cic"><span class="tsl">${esc(sp[0])}</span></span>${esc(sp)}</a><span>/</span>` : '') + (c.map(id => `<a data-nav="${id}"><span class="cic">${esc(iconOf(id))}</span>${esc(titleOf(id))}</a>`).join('<span>/</span>') || '');
   const onPage = c.length > 0; $('#bShare').hidden = $('#bLink').hidden = !onPage;
-  const ppl = onPage && sp !== 'Private' && S.loc.get(c[0]) !== 'mine' && S.loc.get(c[0]) !== 'owner' ? [...new Set(Object.values(S.users || {}))] : onPage ? [S.myName || 'You'] : [];
-  $('#avs').innerHTML = ppl.slice(0, 4).map(n => `<span class="av" title="${esc(n)}">${esc(String(n).trim()[0] || '?').toUpperCase()}</span>`).join('') + (ppl.length > 4 ? `<small>+${ppl.length - 4}</small>` : '');
+  // The Share menu shows the live audience; workspace avatars would imply everyone has access.
+  $('#avs').textContent = onPage && isPrivate(S.cur) ? 'Only you' : '';
   $('#bFav').textContent = S.favs.includes(S.cur) ? '★' : '☆'; updCmBtn();
 }
 let refreshT;
@@ -486,8 +486,8 @@ CAL_TYPES.url = {
   async remove(c) {const api = await calApi(); await api?.remove(c.id).catch(() => {})}
 };
 
-const CALX = {data: new Map(LS.get('calcache', [])), busy: null};
-const myCals = () => [].concat(LS.get('cals', [])).filter(c => c && CAL_TYPES[c.type]);
+const CALX = {data: new Map(LS.get('calcache', []).filter(([id]) => !id.startsWith('d'))), busy: null};
+const myCals = () => [].concat(LS.get('cals', [])).filter(c => c && CAL_TYPES[c.type]).map(c => c.type === 'db' ? {...c,name:titleOf(c.db) || 'Unavailable database'} : c);
 function calError(e, c) {
   const t = CAL_TYPES[c.type], who = t.server || c.name;
   switch (e?.code) {
@@ -509,7 +509,7 @@ async function loadCalendars(force, only) {
     const d = CALX.data.get(c.id); if (!force && d && !d.err && Date.now() - d.at < 5 * 6e4) return;
     try {CALX.data.set(c.id, {events: (await CAL_TYPES[c.type].events(c, r)).slice(0, 300), at: Date.now()})}
     catch (e) {CALX.data.set(c.id, {events: d?.events || [], at: Date.now(), err: calError(e, c)})}
-  })).then(() => {LS.set('calcache', [...CALX.data].filter(([id]) => myCals().some(c => c.id === id))); paintCal()}).finally(() => {CALX.busy = null});
+  })).then(() => {LS.set('calcache', [...CALX.data].filter(([id]) => myCals().some(c => c.id === id && c.type !== 'db'))); paintCal()}).finally(() => {CALX.busy = null});
   return CALX.busy;
 }
 const calEvents = () => myCals().flatMap(c => (CALX.data.get(c.id)?.events || []).map(e => ({...e, cal: c.id})));
@@ -1017,7 +1017,7 @@ const pickFile = accept => new Promise(res => {const i = document.createElement(
 // A file added to a private page is stored as private: only the person who uploaded it can open it.
 async function uploadFor(id, accept, shared) {
   const f = await pickFile(accept); if (!f) return null; toast('Uploading…');
-  try {return await window.claude.upload(f, !shared && locOf(id) !== 'shared')} catch (e) {toast('Upload failed: ' + (e && e.message || e)); return null}
+  try {return await window.claude.upload(f, !shared && locOf(id) !== 'shared', shared ? null : shareCol(id), shared ? null : id)} catch (e) {toast('Upload failed: ' + (e && e.message || e)); return null}
 }
 const libOf = kind => [...(S.lib || [])].filter(([, d]) => d.kind === kind && !d.deleted).map(([id, d]) => ({...d, id})).sort((a, b) => String(a.name).localeCompare(String(b.name)));
 const libPut = (id, data) => S.db.doc('library/' + id).set({...data, updatedAt: Date.now(), by: S.me || null});
@@ -1028,8 +1028,9 @@ function fontCssOf(key) {
   if (!FACES.has(m[1])) {FACES.add(m[1]); const st = document.createElement('style'); st.textContent = `@font-face{font-family:"folio-${m[1]}";src:url(files/${m[1]});font-display:swap}`; document.head.append(st)}
   return `"folio-${m[1]}", ui-sans-serif, sans-serif`;
 }
-function saveAsTemplate(id) {
+async function saveAsTemplate(id) {
   const p = page(id); if (!p || !S.libOk) return;
+  try {if (await limitedPage(id)) return toast('A restricted page cannot be saved as a team template.')} catch (e) {return toast(e.message)}
   const name = prompt('Name for this template. Everyone in the workspace will be able to use it, including the text on this page.', p.title || 'Untitled'); if (!name || !name.trim()) return;
   libPut(newId(), {kind: 'template', name: name.trim().slice(0, 80), icon: cleanIcon(p.icon) || '📄', cover: LIB.coverCss(p.cover) ? p.cover : null, content: p.content || '', author: S.myName || ''}).then(() => toast('Saved to Templates'), e => toast('Could not save the template: ' + (e && e.message || 'refused')));
 }
@@ -1847,8 +1848,11 @@ function rowMenu(anchor, id) {
     if (x === 'del') {saveRow(id, {deleted: true}); toast('Row moved to Trash')}
     if (x === 'dup') {const nid = newId(); saveRow(nid, {db: r.db, src: r.src | 0, title: (r.title || 'Untitled') + ' (copy)', icon: r.icon, props: {...r.props}}); const pc = page(id)?.content; if (pc) savePage(nid, {content: pc}); toast('Duplicated')}};
 }
-function dupPage(id) {
-  const p = page(id); if (!p) return; const nid = newId(); if (S.loc.has(id)) S.loc.set(nid, S.loc.get(id));
+async function dupPage(id) {
+  const p = page(id); if (!p) return; const nid = newId();
+  // A sibling of a selected root might be workspace-wide; make the copy private instead.
+  try {if (await limitedPage(id)) {savePage(nid,{title:(p.title || 'Untitled') + ' (copy)',icon:p.icon || '',content:p.content || '',parent:null,parentType:null,space:'Private'}); go(nid); return}} catch (e) {return toast(e.message)}
+ if (S.loc.has(id)) S.loc.set(nid, S.loc.get(id));
   savePage(nid, {title: (p.title || 'Untitled') + ' (copy)', icon: p.icon || '', parent: p.parent || null, parentType: p.parentType || null, content: p.content || '', deleted: false, ...(p.space ? {space: p.space} : {})}); go(nid); toast('Duplicated');
 }
 /* ---------- events ---------- */
@@ -1952,7 +1956,38 @@ $('#bWs').onclick = async e => {
   };
 };
 $('#bHelp').onclick = () => toast('Help: see README.md and the docs folder that come with the app.');
-$('#bShare').onclick = e => {e.stopPropagation(); const id = S.cur, sp = spaceOf(id); const priv = sp === 'Private' || ['mine', 'owner'].includes(S.loc.get(id)); openPop(e.currentTarget, `<div class="ph">Share</div><div style="padding:4px 10px 8px;font-size:13px;max-width:280px">${priv ? 'Only you can see this page. Move it into a teamspace to share it.' : `Everyone in ${esc(WSNAME())} can see and edit this page.`}</div><button class="opt" data-s="copy">🔗 Copy link</button>`); pop.onclick = ev => {if (ev.target.closest('[data-s]')) {closePop(); $('#bLink').click()}}};
+function shareCol(id) {
+  const col = isRow(id) ? 'rows' : isDb(id) ? 'dbs' : 'pages';
+  return colPath(col,LOCC.get(col + '/' + id) || locOf(id));
+}
+async function limitedPage(id) {
+  if (isPrivate(id)) return true;
+  const a = await window.claude.sharing(shareCol(id),id); return a.private || a.inherited || a.members !== null;
+}
+$('#bShare').onclick = async e => {
+  e.stopPropagation(); const anchor = e.currentTarget, id = S.cur;
+  openPop(anchor,'<div class="ph" data-share-loading>Loading access…</div>');
+  try {
+    // In particular, wait for a just-created page to acquire its server-side creator.
+    await PEND.get('pages/' + id);
+    const col = shareCol(id), [a, people] = await Promise.all([window.claude.sharing(col,id), window.claude.people()]);
+    if (id !== S.cur || !pop.querySelector('[data-share-loading]')) return;
+    const summary = a.private ? 'Only you can see this page.' : a.inherited ? 'Access is limited by a parent page.' : a.members === null ? 'Everyone in this workspace can open this page.' : a.members.length ? 'Only the author and selected members can open this page.' : 'Only the author can open this page.';
+    const onlyMe = a.private || a.members?.length === 0, choose = !onlyMe && a.members !== null;
+    const checks = people.filter(p => p.id !== a.author).map(p => `<label class="opt"><input type="checkbox" value="${esc(p.id)}" ${a.members?.includes(p.id) ? 'checked' : ''}> ${esc(p.name)} <small>${esc(p.role)}</small></label>`).join('');
+    openPop(anchor,`<div class="ph">Share</div><div class="hint" style="padding:4px 10px;max-width:280px">${summary}</div>${a.canManage ? `<label class="opt">Access <select aria-label="Page access"><option value="private" ${onlyMe ? 'selected' : ''}>Only me</option><option value="selected" ${choose ? 'selected' : ''}>Selected people</option>${a.private ? '' : `<option value="all" ${choose || onlyMe ? '' : 'selected'}>${a.inherited ? 'Inherit from parent' : 'Everyone in workspace'}</option>`}</select></label><div data-people style="max-height:34vh;overflow:auto" ${choose ? '' : 'hidden'}><div class="hint">The author keeps access. Uncheck a person to remove them.</div>${checks}</div><button class="btn pri" data-save>Save access</button>` : ''}<button class="opt" data-copy>🔗 Copy link</button>`);
+    const mode = pop.querySelector('select'); if (mode) mode.onchange = () => {pop.querySelector('[data-people]').hidden = mode.value !== 'selected'};
+    pop.onclick = async ev => {
+      if (ev.target.closest('[data-copy]')) {closePop(); $('#bLink').click(); return}
+      const save = ev.target.closest('[data-save]'); if (!save) return;
+      if (mode.value === 'private' && a.private) {closePop(); return}
+      const members = mode.value === 'all' ? null : mode.value === 'private' ? [] : [...pop.querySelectorAll('input:checked')].map(el => el.value);
+      if (members === null && a.members !== null && !confirm('Remove this page’s sharing restriction? Its contents will be visible to everyone with access to its parent.')) return;
+      save.disabled = true;
+      try {await window.claude.sharing(col,id,members); closePop(); toast('Sharing updated')} catch (err) {save.disabled = false; toast(err.message)}
+    };
+  } catch (err) {if (id === S.cur && pop.querySelector('[data-share-loading]')) {closePop(); toast(err.message || 'Could not load sharing.')}}
+};
 $('#bLink').onclick = () => {const u = location.href.split('#')[0] + '#p-' + S.cur; navigator.clipboard?.writeText(u).then(() => toast('Copied link to this page'), () => toast(u))};
 wireEditor(); $('#cp').addEventListener('click', cpClick); $('#cp').addEventListener('keydown', cpKey); $('#cp').addEventListener('input', cpInput); $('#bCm').onclick = () => $('#cp').classList.contains('on') ? closeComments() : openComments();
 $('#bNew').onclick = () => newPage(null, 'page', 'Private');
@@ -1968,15 +2003,18 @@ addEventListener('claude:export', e => {const m = mounted[0]; if (m && m.rows) e
 /* ---------- page images: packed into a few bundle files (img/pk/<n>.json) ---------- */
 const PK = {idx: null, bins: new Map()};
 async function packImg(n) {
-  PK.idx = PK.idx || fetch('img/pk/index.json').then(r => r.json());
+  const pack = async p => fetch(await (window.claude?.workspaceUrl?.(p) || p),{cache:'no-store'});
+  PK.idx = PK.idx || pack('img/pk/index.json').then(r => r.json());
   const b = (await PK.idx)[n]; if (b == null) return null;
-  if (!PK.bins.has(b)) PK.bins.set(b, fetch('img/pk/' + b + '.json').then(r => {if (!r.ok) throw new Error('bundle ' + b); return r.json()}));
+  if (!PK.bins.has(b)) PK.bins.set(b, pack('img/pk/' + b + '.json').then(r => {if (!r.ok) throw new Error('bundle ' + b); return r.json()}));
   return (await PK.bins.get(b))[n] || null;
 }
 
+addEventListener('folio:access-changing', e => {flushSave(); e.detail.waitFor(Promise.allSettled([...PEND.values()]))});
+
 /* ---------- boot ---------- */
 async function load(url, part, of) {
-  const res = await fetch(url, {cache: 'no-cache'}); if (!res.ok) throw new Error(url + ' ' + res.status);
+  const res = await fetch(await (window.claude?.workspaceUrl?.(url) || url), {cache: 'no-store'}); if (!res.ok) throw new Error(url + ' ' + res.status);
   const rd = res.body?.getReader?.(); if (!rd) return res.json();
   const chunks = []; let n = 0; for (;;) {const {done, value} = await rd.read(); if (done) break; chunks.push(value); n += value.length; $('#pbt').textContent = `${(n / 1e6).toFixed(1)} MB received`; $('#pbi').style.width = Math.min(100, (part / of) * 100 + 30 / of) + '%'}
   return JSON.parse(new TextDecoder().decode(await new Blob(chunks).arrayBuffer()));

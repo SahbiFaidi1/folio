@@ -38,13 +38,22 @@ function col(path) {
   let c = COLS.get(path); if (!c) {c = {docs: new Map(), cbs: new Set(), loading: false, queue: []}; COLS.set(path, c); loadCol(path, c)}
   return c;
 }
-let es, opened = false;
+let es, opened = false, resetting = false;
+addEventListener('pageshow', e => {if (e.persisted) accessChanged()});
+async function accessChanged() {
+  if (resetting) return; resetting = true; es?.close?.();
+  // Flush already-started edits before replacing the view. The server reauthorizes every save.
+  const pending = []; dispatchEvent(new CustomEvent('folio:access-changing',{detail:{waitFor:p => pending.push(p)}}));
+  document.body.hidden = true;
+  await Promise.race([Promise.allSettled(pending),new Promise(done => setTimeout(done,2500))]);
+  location.replace('/?ws=' + encodeURIComponent(WS || 'main') + location.hash);
+}
 async function listen() {
   if (es) return; es = true; WS = WS || (await ME.catch(() => null))?.ws?.id || null;
-  es = new EventSource('/api/events' + (WS ? '?ws=' + encodeURIComponent(WS) : ''));
-  es.onopen = () => {if (opened) for (const [p, c] of COLS) loadCol(p, c); opened = true}; // after a dropped connection, catch up
+  es = new EventSource('/api/events?ws=' + encodeURIComponent(WS || 'main') + '&sharing=' + ((await ME).ws?.sharingVersion || 0));
+  es.onopen = () => {if (opened) for (const [p, c] of COLS) loadCol(p, c); opened = true}; // the server sends "sharing" first if access changed meanwhile // after a dropped connection, catch up
   es.onmessage = m => {
-    const ev = JSON.parse(m.data); const c = COLS.get(ev.col); if (!c) return;
+    const ev = JSON.parse(m.data); if (ev.col === 'sharing') return accessChanged(); const c = COLS.get(ev.col); if (!c) return;
     if (c.loading) return c.queue.push(ev);
     if (ev.data && (c.docs.get(ev.id)?._rev || 0) > (ev.data._rev || 0)) return; // an older version arriving late
     ev.data === null ? c.docs.delete(ev.id) : c.docs.set(ev.id, ev.data); fire(c);
@@ -161,6 +170,9 @@ const workspaces = {
 };
 
 window.claude = {
+  async workspaceUrl(url) {const ws = (await ME).ws?.id || 'main'; return url + '?ws=' + encodeURIComponent(ws)},
+  async sharing(col,id,members) {const r = await call(members === undefined ? 'GET' : 'PUT','/api/sharing?' + new URLSearchParams({col,id}),members === undefined ? undefined : {members}); if (members !== undefined) accessChanged(); return r},
+  people: () => call('GET','/api/users').then(j => j.users),
   async use(name) {
     if (name === 'workspaces') return workspaces;
     if (name === 'db') return db;
@@ -170,9 +182,9 @@ window.claude = {
     return null;
   },
   // Sends a file to the server. A private file can be opened by the person who uploaded it and nobody else.
-  async upload(file, isPrivate) {
+  async upload(file, isPrivate, col, doc) {
     WS = WS || (await ME.catch(() => null))?.ws?.id || null;
-    const r = await fetch(`/api/files?name=${encodeURIComponent(file.name || 'file')}${isPrivate ? '&private=1' : ''}`, {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/octet-stream', ...(WS ? {'X-Folio-Workspace': WS} : {})}, body: file});
+    const r = await fetch(`/api/files?name=${encodeURIComponent(file.name || 'file')}${isPrivate ? '&private=1' : ''}${doc ? '&' + new URLSearchParams({col,doc}) : ''}`, {method: 'POST', headers: {'X-Folio': '1', 'Content-Type': 'application/octet-stream', ...(WS ? {'X-Folio-Workspace': WS} : {})}, body: file});
     const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'refused'); return j;
   }
 };
