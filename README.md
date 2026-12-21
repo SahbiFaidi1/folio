@@ -28,7 +28,7 @@ A workspace of pages and databases for a team, with AI built in. One codebase ru
 - Many people can edit the same page at the same time: edits are merged word by word, and nobody's typing is lost
 - Other people's changes appear live in the page you are editing, and your cursor stays where it is
 - Several workspaces on one server, each shared by invite link, with its own people and roles: owner, member, viewer
-- Teamspaces visible to everyone in a workspace, plus a Private section per person
+- Share a page with the whole workspace or selected members, or keep it private; sub-pages, databases and rows inherit access
 - Comments with replies and resolve
 
 **Integrations** ([setup and safety notes](docs/INTEGRATIONS.md))
@@ -108,13 +108,13 @@ A new engine is one file with one function. The contract, a template and the thr
 
 ## Privacy model
 
-- Everything in a teamspace is visible to every member.
+- Teamspace pages start visible to every member. In **Share**, a page’s author can choose people or remove them. A child can narrow its parent’s audience, never expand it.
 - A person's Private section is visible to that person only. The server enforces this; the owner cannot read it either.
 - Viewers can read and comment, not edit.
 - Nothing is served without sign-in.
-- An export holds the shared workspace and the exporter's own Private section, never anyone else's.
+- An export holds only what its reader can open. Selected and private content stays private to the importer when the archive is restored.
 
-The rules live in one function, `access` in [server/store.js](server/store.js), and are covered by the tests. Sign-in, limits, backups and what keeps the server running are described in [docs/SECURITY.md](docs/SECURITY.md).
+Collection roles live in [server/store.js](server/store.js) and inherited page permissions in [server/sharing.js](server/sharing.js). Both are covered by the tests. Sign-in, limits, backups and what keeps the server running are described in [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Your own content
 
@@ -140,7 +140,7 @@ docs/     spec, roadmap, function map, AI and data notes
 
 ## Status
 
-Working today: everything listed under Features. Not built yet: per-page sharing and public links, drag-and-drop of blocks, and two-factor sign-in.
+Working today: everything listed under Features. Not built yet: public links, drag-and-drop of blocks, and two-factor sign-in.
 
 - [docs/FUNCTION-MAP.md](docs/FUNCTION-MAP.md): every function, where it lives, and its test status
 - [docs/COLLABORATION.md](docs/COLLABORATION.md): editing at the same time, and several workspaces

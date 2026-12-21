@@ -103,7 +103,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | No page, data or image served without sign-in; writes need the app header and same origin | `server/index.js` | Pass + Unit |
 | Live updates: another person's new page and comment appear without reload | `/api/events`, `web/platform.js` | Pass |
 | Moving a page between shared and Private moves its sub-pages, databases, rows and comments | `write`, `moveInside`, `moveComments` | Pass |
-| An imported page made private is no longer sent to anyone else, nor exported for them | `seedVisible` in `server/index.js`, `gather` in `server/exchange.js` | Pass + Unit |
+| An imported page made private is no longer sent to anyone else, nor exported for them | `project` in `server/sharing.js`, `gather` in `server/exchange.js` | Pass + Unit |
 | Two people editing one page: changes merged on the server, nothing refused or lost | `saveContent`, `web/merge.js`, `/api/docs` PUT | Unit + Pass |
 | Settings: rename yourself, people list, invite codes, sign out | `web/settings.js` | Pass (page loads, roles and removal over the API) |
 | Change password (signs out other devices), sign out everywhere, invite codes expire after 14 days | `server/auth.js`, `web/settings.js` | Unit |
@@ -111,7 +111,8 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Comment author set by the server; only the author or owner edits or deletes | `checkComment` in `server/index.js` | Unit |
 | Moved-out items left out of API tokens and calendar feeds | `server/integrations/workspace.js` | Unit |
 | All-or-nothing import, clean shutdown, notification retries | `store.tx`, `shutdown`, `hooks.js` | Unit |
-| Per-page sharing with selected people, guests, public links, page locks | | Missing |
+| Share a page with selected workspace members; add or remove readers in Share. Sub-pages, databases, rows and comments inherit access. | `#bShare`, `/api/sharing`, `server/sharing.js` | Unit (`test/sharing*.test.mjs`, `test/asset-sharing.test.mjs`: author and role checks, private promotion, search inputs, live revocation, exports, tokens, feeds, hooks and attachments) |
+| Guests, public links, page locks | | Missing |
 | Two people typing in the same paragraph at once: different words both kept; the very same words keep both versions | `server/merge.js`, `web/merge.js` | Unit (six at once; 300 random pairs) |
 | Others' saves appear live in the open page, merged with unsaved typing, cursor kept | `liveMerge`, `showMerged` in `web/app.js` | Pass |
 | Row properties, page title and text, database name and views: each saved change merged field by field | `combine` in `server/merge.js`, `saveRow`, `savePage`, `saveDb` | Unit |
@@ -138,7 +139,7 @@ Status: **Pass** = exercised in the browser or over the API and the stored resul
 | Function | Code | Status |
 |---|---|---|
 | Zip reading and writing, refusing unsafe names, bombs, encryption, damage | `server/zip.js` | Unit |
-| Export: shared + own private only, Markdown, CSV, files, lossless data | `server/exchange.js` `exportZip`, `GET /api/export` | Unit (privacy checked for member and owner); Pass (downloaded from Settings) |
+| Export: readable shared, selected and own private content only, Markdown, CSV, files, lossless data | `server/exchange.js` `exportZip`, `GET /api/export` | Unit (privacy checked for member and owner); Pass (downloaded from Settings) |
 | Import a Folio export with new ids, rewritten links and files | `importZip` → `importFolio` | Unit (round trip into a fresh workspace); Pass (imported from Settings, page tree and database opened) |
 | Import Markdown and CSV, Notion's layout | `importMarkdown`, `inferSchema`, `parseCsv` | Unit (two built archives, one with every quirk of a real export); Pass with a real 573 MB Notion export (counts, links, files checked, pages viewed) |
 | Settings → Export and import | `web/settings.js` | Pass |
